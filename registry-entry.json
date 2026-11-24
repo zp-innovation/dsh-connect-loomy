@@ -1,0 +1,11 @@
+{
+  "package": "agent2api-plugin-loomy",
+  "name": "Loomy · zp",
+  "providers": [
+    "loomy"
+  ],
+  "summary": {
+    "en": "Loomy (iFlytek) coding subscription (self-built fork): desktop-session import / SMS / pasted session sign-in, live model catalog with reasoning efforts, tool calling and images; single-line balance reading with credit-detail popup, daily credits carry an expiry countdown.",
+    "zh": "讯飞 Loomy 编程订阅（自建）：桌面端登录态导入 / 短信 / 粘贴 session 三种登录，实时模型目录与思考档位，工具调用与图片对话；余额单行读数 + 积分明细弹层，每日积分带到期倒计时。"
+  }
+}
