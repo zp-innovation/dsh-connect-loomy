@@ -1,6 +1,6 @@
 {
   "name": "agent2api-plugin-loomy",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Loomy（讯飞）作为 agent2api / magpie provider：桌面登录态导入、短信或会话登录、实时模型目录，余额按宿主口径上报为「可用 N 积分」单行读数 + 两个积分池的明细弹层（永久积分 / 每日赠送积分）。基于 magpie-loomy-auth 二次开发，仅供本机使用。",
   "type": "module",
   "main": "./index.mjs",

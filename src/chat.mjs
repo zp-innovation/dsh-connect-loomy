@@ -20,10 +20,17 @@
 //   漏拦 = 上游回一次错误（有明确文案）；错拦 = 一个好好的号发不出请求。
 
 import { _pure } from "./pure.mjs"
-import { CHAT_TIMEOUT_MS, CLIENT_UA, ERROR_CODES } from "./constants.mjs"
+import {
+  CHAT_TIMEOUT_MS,
+  CLIENT_UA,
+  ERROR_CODES,
+  FIRST_RESPONSE_GRACE_MS,
+  STREAM_HEARTBEAT_MS,
+} from "./constants.mjs"
 import { chatTracingHeaders } from "./tracing.mjs"
 import { exhausted } from "./usage.mjs"
 import { noteAuthFailure, noteSignedIn } from "./signin.mjs"
+import { jsonStreamOf, sleep, streamWhileWaiting, synthesizeStream, withoutStream } from "./stream.mjs"
 
 const { businessCode, isAuthErrorCode, prefersTagFormat, rewriteImagesToTags } = _pure
 
@@ -58,6 +65,13 @@ export async function chatFetch({ input, init, credential, session, usageValue }
   } catch {
     // 非 JSON body：原样透传
   }
+
+  // ⑥ `stream:true` → 上游改发非流式（实测 2026-11-25，见 constants 的 FIRST_RESPONSE_GRACE_MS 注释）：
+  //    同一个请求带 `stream:true` 时 curl -N 35~70 秒**零字节**（四个账号、多个模型、带与不带
+  //    追踪头都一样），`stream:false` 20~150 秒正常返回 JSON。官方桌面端能流式 ⇒ 这段 SSE
+  //    只对官方客户端放行。对上层仍按流式交付：上游非流式返回后本地合成 OpenAI SSE。
+  const streamRequested = jsonStreamOf(bodyText) === true
+  if (streamRequested) bodyText = withoutStream(bodyText)
 
   // ② 发送前预改写：已知不吃 `image_url` 的模型直接按标记形态发（省掉一次 400）
   let alreadyTagged = false
@@ -112,15 +126,46 @@ export async function chatFetch({ input, init, credential, session, usageValue }
   const sendOnce = (body) =>
     fetch(target, { ...(init ?? {}), method, headers: incoming, body: body || undefined, signal })
 
+  // 连接层偶发 TLS EOF（实测 2026-11-25：同一个号一次 5 秒断连）—— 重试一次再判失败，
+  // 否则一次抖动就会被宿主记成「该模型服务暂时不可用」并让这个号休息 15 分钟。
+  const sendWithRetry = async () => {
+    try {
+      return await sendOnce(bodyText)
+    } catch (error) {
+      if (callerSignal?.aborted) throw error
+      await sleep(400)
+      return sendOnce(bodyText)
+    }
+  }
+
   let response
-  try {
-    response = await sendOnce(bodyText)
-  } catch (error) {
-    // 只有**调用方**主动取消才往外抛；本插件自己的超时按上游失败处理（回 502）
-    if (callerSignal?.aborted) throw error
-    return jsonResponse(502, {
-      error: { message: `Loomy 请求失败：${error?.message ?? error}`, type: "api_error" },
-    })
+  if (streamRequested) {
+    // 先等一个宽限期：早到的 4xx/5xx 仍按正常 HTTP 错误交回去（宿主照旧识别 401/429/400），
+    // 迟迟没有响应头就先交出 SSE —— 否则 DSH/codex 这类客户端在等到第一个字节前就断开。
+    const pending = sendWithRetry()
+    pending.catch(() => {}) // 交给下面的 race 处理，别让 rejection 冒成 unhandled
+    const settled = await Promise.race([
+      pending.then((value) => ({ response: value }), (error) => ({ error })),
+      sleep(FIRST_RESPONSE_GRACE_MS).then(() => null),
+    ])
+    if (settled === null) return streamWhileWaiting(pending, { session, model })
+    if (settled.error) {
+      if (callerSignal?.aborted) throw settled.error
+      return jsonResponse(502, {
+        error: { message: `Loomy 请求失败：${settled.error?.message ?? settled.error}`, type: "api_error" },
+      })
+    }
+    response = settled.response
+  } else {
+    try {
+      response = await sendWithRetry()
+    } catch (error) {
+      // 只有**调用方**主动取消才往外抛；本插件自己的超时按上游失败处理（回 502）
+      if (callerSignal?.aborted) throw error
+      return jsonResponse(502, {
+        error: { message: `Loomy 请求失败：${error?.message ?? error}`, type: "api_error" },
+      })
+    }
   }
 
   // ②' 图片格式兜底（实测 2026-11-08）：网关的后端路由会漂移 —— 同一个 model 名
@@ -140,6 +185,13 @@ export async function chatFetch({ input, init, credential, session, usageValue }
         // 重发没拿到响应：把第一次的 400 交回去 —— 它才是上游的真实回答
       }
     }
+  }
+
+  // ③' 上游按**非流式**回了 JSON（我们在 ⑥ 把 stream 改成了 false）：本地合成 OpenAI SSE，
+  //     上层仍是流式交付。上游真给 SSE（将来若放行）时 content-type 不是 JSON，这里不介入。
+  if (streamRequested && response.ok) {
+    const type = (response.headers.get("content-type") ?? "").toLowerCase()
+    if (type.includes("application/json")) return synthesizeStream(response, { session, model })
   }
 
   // ③ 只有 JSON 响应才解析业务码；SSE 原样透传

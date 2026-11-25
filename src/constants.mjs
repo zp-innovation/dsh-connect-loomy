@@ -76,6 +76,19 @@ export const ERROR_CODES = Object.freeze({
 export const REQUEST_TIMEOUT_MS = 20_000
 export const CHAT_TIMEOUT_MS = 300_000
 
+/**
+ * 非流式兜底：等上游「响应头」的宽限期。
+ *
+ * 上游 `/chat/completions` 的 SSE 对非官方客户端**一个字节都不回**（实测 2026-11-25），
+ * 而同一请求 `stream:false` 20~150 秒正常返回 JSON —— 所以插件把 `stream:true` 改写成
+ * `stream:false` 发给上游，再本地合成 OpenAI SSE。宽限期内的早失败仍是正常 HTTP 错误
+ * （401/400/429 能照旧被宿主识别），超过宽限期就先交出 SSE，边发心跳边等上游。
+ */
+export const FIRST_RESPONSE_GRACE_MS = 8_000
+
+/** 兜底期间给客户端发的心跳间隔（SSE 注释帧 `: keep-alive`，OpenAI 客户端会忽略） */
+export const STREAM_HEARTBEAT_MS = 10_000
+
 /** 上游业务日按东八区计（实测 dailyCycleDate 与北京时间一致）。 */
 export const BEIJING_UTC_OFFSET_MS = 8 * 3600_000
 

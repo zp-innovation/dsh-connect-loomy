@@ -3,6 +3,15 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.1.8 — 2026-11-25
+
+**修好「测试返回 200 但 dsh/codex 无法会话」：上游 SSE 对非官方客户端一字不回，插件改走非流式并本地合成流**
+
+- 根因（真账号 + curl 实测）：`stream: true` 打到 `https://loomyad.xunfei.cn/api/v1/chat/completions` 时 30~70 秒**零字节**（四个账号、多个模型、带与不带追踪头都一样，curl 直接报超时），而同样的请求 `stream: false` 20~150 秒正常返回 JSON —— 这段 SSE 只对官方桌面客户端放行。面板「测试」走非流式所以显示 200；dsh/codex 走流式，于是一直等到断开。
+- 现在插件在发送前把 `stream: true` 改写成 `stream: false`（并去掉只对流式有意义的 `stream_options`），上游回 JSON 后本地合成 OpenAI 流式帧（role → reasoning_content → content → finish_reason → `[DONE]`，见新增的 `src/stream.mjs`）。上层调用方拿到的仍是标准 SSE。
+- 上游迟迟不回响应头时（宽限 8 秒），插件先交出 SSE 并每 10 秒发一个 `: keep-alive` 注释帧，客户端不会因为「久等无字节」先断开；上游到了再把内容补进同一条流。
+- 连接层偶发 TLS EOF（同号实测 5 秒断连一次）会先重试一次，避免一次抖动就被记成「该模型服务暂时不可用」。
+- 早到的 4xx/5xx 仍按 HTTP 错误原样交回（401 照旧走二次确认），不会被包装成假的 200 流。
 ## 0.1.7 — 2026-11-23
 
 **修掉「插件确认登录已过期」的误标：一次 401 不再等于永久失效，且成功一次就自动清除红字**
