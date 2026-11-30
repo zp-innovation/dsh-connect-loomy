@@ -474,6 +474,7 @@ function modelShape(m, base = {}) {
       ? Object.fromEntries((efforts.length ? efforts : ["low", "medium", "high"]).map((e) => [e, {}]))
       : {},
   }
+  if (typeof m.defaultEffort === "string" && m.defaultEffort.trim()) shape.defaultEffort = m.defaultEffort.trim()
   if (m.rate) shape.rate = m.rate
   // ⚠ free 只由模型自己的声明决定（见 isFreeModel 的判据），
   //   **不要**在这里按「有没有 rate」反推 —— 那样 `x0.0` 会被误判成收费。

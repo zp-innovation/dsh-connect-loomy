@@ -5,6 +5,7 @@ import { readConfig, writeConfig } from './store.ts'
 import { accountFromSession, readAccounts, upsertAccount } from './accounts.ts'
 import { _pure, chatFetch, claimAllTasks, claimDailyQuota, credentialOf, fetchActivation, fetchBalances, fetchInviteCodes, fetchOnboarding, quotaToRemember, readDesktopSession, readUsage } from './protocol.ts'
 import { catalogStatus, refreshModels } from './catalog.ts'
+import { declaredDshEfforts, resolveDefaultDshEffort } from './adapter.ts'
 import { readLogs, log } from './logger.ts'
 import type { LoomyAccount, LoomyDesktopCandidate, LoomyModelProbeResult, LoomyOnboardingSnapshot, LoomyPublicModel, LoomySnapshot } from './types.ts'
 
@@ -38,7 +39,8 @@ export function toPublicModel(m: any): LoomyPublicModel {
   const free = m?.free === true || rateNum === 0
   const contextWindow = Number(m?.limit?.context ?? m?.contextWindow ?? 0)
   const maxTokens = Number(m?.limit?.output ?? m?.maxTokens ?? 0)
-  const efforts = Object.keys(m?.variants ?? {})
+  const efforts = declaredDshEfforts(m)
+  const defaultEffort = resolveDefaultDshEffort(m)
   return {
     id,
     name: String(m?.name || id),
@@ -50,7 +52,7 @@ export function toPublicModel(m: any): LoomyPublicModel {
     toolCall: Boolean(m?.capabilities?.toolcall ?? m?.capabilities?.toolCall ?? true),
     reasoning: Boolean(m?.capabilities?.reasoning || efforts.length > 0),
     efforts,
-    ...(typeof m?.defaultEffort === 'string' && m.defaultEffort ? { defaultEffort: m.defaultEffort } : {}),
+    ...(defaultEffort ? { defaultEffort } : {}),
   }
 }
 

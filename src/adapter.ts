@@ -43,6 +43,59 @@ export function toDshModelInfo(m: any, imageIds?: string[]): LlmModelInfo {
   }
 }
 
+export const DSH_EFFORT_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+
+const EFFORT_LABELS: Record<string, string> = {
+  off: 'Off',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Xhigh',
+  max: 'Max',
+}
+
+export function toDshEffortId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const norm = raw.trim().toLowerCase()
+  if (!norm) return undefined
+  return norm === 'none' ? 'off' : norm
+}
+
+export function toUpstreamEffortId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const norm = raw.trim().toLowerCase()
+  if (!norm) return undefined
+  return norm === 'off' ? 'none' : norm
+}
+
+export function effortDisplayName(effortId: string): string {
+  const norm = toDshEffortId(effortId) ?? effortId
+  return EFFORT_LABELS[norm] ?? `${norm.charAt(0).toUpperCase()}${norm.slice(1)}`
+}
+
+export function declaredDshEfforts(m: any): string[] {
+  const rawKeys = Object.keys(m?.variants ?? {})
+  if (rawKeys.length === 0) return []
+  const mapped = Array.from(new Set(rawKeys.map(toDshEffortId).filter((v): v is string => Boolean(v))))
+  const ordered = DSH_EFFORT_ORDER.filter((lvl) => mapped.includes(lvl))
+  const extras = mapped.filter((lvl) => !ordered.includes(lvl as any))
+  return [...ordered, ...extras]
+}
+
+export function resolveDefaultDshEffort(m: any, cfg?: any): string | undefined {
+  const efforts = declaredDshEfforts(m)
+  if (efforts.length === 0) return undefined
+  const caps = cfg ? capabilitiesOf(cfg) : undefined
+  const id = String(m?.id ?? '')
+  const saved = toDshEffortId(caps?.defaultEfforts?.[id])
+  if (saved && efforts.includes(saved)) return saved
+  const upstreamDefault = toDshEffortId(m?.defaultEffort)
+  if (upstreamDefault && efforts.includes(upstreamDefault)) return upstreamDefault
+  if (efforts.includes('low')) return 'low'
+  return efforts[0]
+}
+
 export function toDshResolvedModelInfo(m: any, cfg?: any): LlmResolvedModelInfo {
   const caps = cfg ? capabilitiesOf(cfg) : undefined
   const base = toDshModelInfo(m, caps?.imageModelIds?.length ? caps.imageModelIds : undefined)
@@ -53,15 +106,17 @@ export function toDshResolvedModelInfo(m: any, cfg?: any): LlmResolvedModelInfo 
     ? (rawCtx > 0 ? Math.min(rawCtx, overrideCtx) : overrideCtx)
     : rawCtx
   const outputLimit = Number(m?.limit?.output ?? m?.maxTokens ?? 0)
-  const effortKeys = Object.keys(m?.variants ?? {})
+  const efforts = declaredDshEfforts(m)
+  const defaultEffort = resolveDefaultDshEffort(m, cfg)
   return {
     ...base,
     ...(Number.isFinite(contextWindow) && contextWindow > 0 ? { context: { contextWindow } } : {}),
     ...(Number.isFinite(outputLimit) && outputLimit > 0 ? { defaultMaxTokens: outputLimit } : {}),
-    ...(effortKeys.length > 0
+    ...(efforts.length > 0
       ? {
           reasoning: {
-            efforts: effortKeys.map((eid) => ({ id: ReasoningEffortId(eid), name: eid })),
+            efforts: efforts.map((eid) => ({ id: ReasoningEffortId(eid), name: effortDisplayName(eid) })),
+            ...(defaultEffort ? { defaultEffort: ReasoningEffortId(defaultEffort) } : {}),
           },
         }
       : {}),
@@ -211,7 +266,11 @@ export class LoomyAdapter extends LlmAdapter {
     if (typeof options.temperature === 'number') body.temperature = options.temperature
     if (typeof options.maxTokens === 'number') body.max_tokens = options.maxTokens
     if (Array.isArray(options.stop) && options.stop.length) body.stop = options.stop
-    const effort = options.reasoningEffort ?? caps.defaultEfforts[options.model]
+    const modelCatalog = await discoveryModels(candidates[0]?.session).catch(() => ({} as Record<string, any>))
+    const modelEntry = modelCatalog[options.model] ?? Object.values(modelCatalog).find((m: any) => m.id === options.model)
+    const effort = toUpstreamEffortId(
+      options.reasoningEffort ?? (modelEntry ? resolveDefaultDshEffort(modelEntry, cfg) : caps.defaultEfforts[options.model]),
+    )
     if (effort) body.reasoning = { effort }
 
     let response: Response | undefined

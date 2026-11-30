@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
-import { LOOMY_ROUTE_PREFIX } from './constants.ts'
+import { LOOMY_PROVIDER, LOOMY_ROUTE_PREFIX } from './constants.ts'
 import { readConfig, writeConfig } from './store.ts'
 import { accountFromSession, readAccounts, upsertAccount, removeAccount, selectAccount } from './accounts.ts'
 import {
@@ -8,6 +8,7 @@ import {
   loginBySmsCode, publicUsage, readUsage, sendSmsCode,
 } from './protocol.ts'
 import { refreshModels } from './catalog.ts'
+import { toDshEffortId } from './adapter.ts'
 import { readLogs } from './logger.ts'
 import { publicAccount, settingsNamespaceOf } from './config.ts'
 import {
@@ -53,6 +54,9 @@ function disposeHandle(handle: unknown): void {
 }
 
 function refreshDiscovery(ctx: Context): void {
+  try {
+    ;(ctx as any).emit?.('llm/models-updated', LOOMY_PROVIDER)
+  } catch {}
   try {
     ;(ctx as any).llm?.refreshModelDiscovery?.(settingsNamespaceOf(ctx))
   } catch {}
@@ -251,7 +255,14 @@ export function registerRoutes(ctx: Context): void {
       const patch: Record<string, unknown> = {}
       if (Array.isArray(body.visibleModelIds)) patch.enabledModelIds = body.visibleModelIds.map(String)
       if (Array.isArray(body.imageModelIds)) patch.imageModelIds = body.imageModelIds.map(String)
-      if (body.defaultEfforts && typeof body.defaultEfforts === 'object') patch.defaultEfforts = body.defaultEfforts
+      if (body.defaultEfforts && typeof body.defaultEfforts === 'object') {
+        const cleaned: Record<string, string> = {}
+        for (const [k, v] of Object.entries(body.defaultEfforts)) {
+          const norm = toDshEffortId(v)
+          if (norm) cleaned[k] = norm
+        }
+        patch.defaultEfforts = cleaned
+      }
       if (body.contextOverrides && typeof body.contextOverrides === 'object') patch.contextOverrides = body.contextOverrides
       await writeConfig(ctx, patch)
       refreshDiscovery(ctx)

@@ -154,7 +154,8 @@ export async function liveModels(session, fallback, fetcher = fetch) {
     // 不作为选项** —— 只留 dated（它自己会作为一行被收进来），别让菜单里多出一个会漂移的 id。
     if (row.id === DEEPSEEK_ALIAS_ID) continue
     const base = fallback[row.id]
-    out[row.id] = modelShape(row, {
+    const rowWithDefault = !row.defaultEffort && base?.defaultEffort ? { ...row, defaultEffort: base.defaultEffort } : row
+    out[row.id] = modelShape(rowWithDefault, {
       api: { url: API_URL, npm: NPM },
       ...(base ? { limit: base.limit, capabilities: base.capabilities } : {}),
     })

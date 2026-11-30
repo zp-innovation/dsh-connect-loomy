@@ -61,8 +61,15 @@ export function apply(ctx: Context, config: any): void {
 
   registerRoutes(ctx)
 
+  const emitModelsUpdated = () => {
+    try {
+      ;(ctx as any).emit?.('llm/models-updated', LOOMY_PROVIDER)
+    } catch {}
+  }
   const refresh = () => {
-    refreshModels(undefined, true).catch((error: any) => log('catalog refresh failed', error?.message ?? error))
+    refreshModels(undefined, true)
+      .then(() => emitModelsUpdated())
+      .catch((error: any) => log('catalog refresh failed', error?.message ?? error))
   }
   refresh()
   const timer = setInterval(refresh, 10 * 60_000)
@@ -70,7 +77,12 @@ export function apply(ctx: Context, config: any): void {
 
   ctx.on('loader/volatile-update', (event: any) => {
     const path = event?.path ?? event?.key ?? ''
-    if (typeof path === 'string' && (path.includes('account') || path.includes('enabled') || path.includes('model'))) refresh()
+    if (
+      typeof path === 'string' &&
+      (path.includes('account') || path.includes('enabled') || path.includes('model') || path.includes('Effort') || path.includes('context'))
+    ) {
+      refresh()
+    }
   })
 
   ctx.effect(() => () => {

@@ -18,6 +18,27 @@ function contextChoicesFor(model: LoomyPublicModel): number[] {
   return presets
 }
 
+const EFFORT_LABELS: Record<string, string> = {
+  off: 'Off',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Xhigh',
+  max: 'Max',
+}
+
+function normalizeEffortValue(val: string | undefined): string {
+  if (!val) return ''
+  const norm = val.trim().toLowerCase()
+  return norm === 'none' ? 'off' : norm
+}
+
+function effortLabel(val: string): string {
+  const norm = normalizeEffortValue(val)
+  return EFFORT_LABELS[norm] ?? (norm ? `${norm.charAt(0).toUpperCase()}${norm.slice(1)}` : 'Low')
+}
+
 function outcomeLabel(outcome: LoomyModelProbeResult['outcome']): string {
   switch (outcome) {
     case 'out-of-credit': return '积分不足'
@@ -199,7 +220,7 @@ export function ModelsPanel(props: {
                       <span>默认推理:</span>
                       <select
                         className="dsm-loomy-effort-select"
-                        value={defaultEfforts[model.id] ?? ''}
+                        value={normalizeEffortValue(defaultEfforts[model.id])}
                         onChange={(e) => {
                           const val = e.target.value
                           setDefaultEfforts((prev) => {
@@ -210,10 +231,11 @@ export function ModelsPanel(props: {
                           })
                         }}
                       >
-                        <option value="">跟随默认 ({model.defaultEffort || 'low'})</option>
-                        {model.efforts.map((eff) => (
-                          <option key={eff} value={eff}>{eff}</option>
-                        ))}
+                        <option value="">跟随默认 ({effortLabel(model.defaultEffort || 'low')})</option>
+                        {model.efforts.map((eff) => {
+                          const norm = normalizeEffortValue(eff)
+                          return <option key={norm} value={norm}>{effortLabel(norm)}</option>
+                        })}
                       </select>
                     </label>
                   ) : null}

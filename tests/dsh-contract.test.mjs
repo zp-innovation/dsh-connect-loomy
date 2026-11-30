@@ -225,3 +225,153 @@ test('built lib/index.js loads cleanly with real DSH Config/Adapter/WebServer co
 
   for (const fn of cleanups) if (typeof fn === 'function') fn()
 })
+
+test('aligns reasoning efforts, honors saved defaultEfforts, and maps off <-> none on wire', async (t) => {
+  if (!existsSync(join(appAsarNodeModules, '@deepseek-ai/schemastery/package.json'))) {
+    t.skip('DSH app.asar node_modules not present on this machine')
+    return
+  }
+
+  const hookCode = `
+    import { existsSync, readFileSync } from 'node:fs'
+    import { join } from 'node:path'
+    import { pathToFileURL } from 'node:url'
+    const base = ${JSON.stringify(appAsarNodeModules)}
+    export async function resolve(specifier, context, nextResolve) {
+      if (specifier.startsWith('@deepseek-ai/')) {
+        const pkgDir = join(base, specifier)
+        const pkgJsonPath = join(pkgDir, 'package.json')
+        if (existsSync(pkgJsonPath)) {
+          const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8'))
+          const rel = pkg.exports?.['.']?.import ?? pkg.exports?.['.']?.default ?? pkg.exports?.['.'] ?? pkg.module ?? pkg.main ?? 'lib/index.js'
+          const entry = join(pkgDir, typeof rel === 'string' ? rel : 'lib/index.js')
+          if (existsSync(entry)) {
+            return { url: pathToFileURL(entry).href, shortCircuit: true }
+          }
+        }
+      }
+      return nextResolve(specifier, context)
+    }
+  `
+  register('data:text/javascript,' + encodeURIComponent(hookCode))
+
+  const mod = await import(pathToFileURL(join(root, 'lib/index.js')).href)
+  const emitted = []
+  const registeredRoutes = []
+  const adapters = []
+  let stored = {
+    enabled: true,
+    accounts: [
+      { id: 'acc1', label: '138****8000', session: 'sess-test-1', active: true, disabled: false, createdAt: 1 },
+    ],
+    activeAccountId: 'acc1',
+    defaultEfforts: {
+      'GLM-5.3-Flash': 'high',
+      'spark-x2.6': 'none',
+    },
+  }
+
+  const fakeCtx = {
+    fiber: { entry: { options: { id: 'dsh-connect-loomy', config: stored } } },
+    config: stored,
+    settings: {
+      describe: () => [{ ns: 'dsh-connect-loomy', value: stored, revision: 1 }],
+      update: async (_ns, patchObj) => { stored = { ...stored, ...patchObj } },
+    },
+    llm: {
+      registerAdapter: (providers, adapter) => { adapters.push({ providers, adapter }); return { dispose() {} } },
+      registerConfigurableProviders: () => ({ dispose() {} }),
+      registerModelDiscovery: () => ({ dispose() {} }),
+    },
+    inject: (deps, cb) => {
+      if (deps.includes('webServer')) {
+        cb({
+          webServer: {
+            register: (entry) => { registeredRoutes.push(entry); return () => {} },
+          },
+        })
+      }
+    },
+    emit: (event, ...args) => { emitted.push({ event, args }) },
+    on: () => {},
+    effect: () => {},
+  }
+
+  mod.apply(fakeCtx, stored)
+  const adapter = adapters[0].adapter
+
+  const glm = await adapter.resolveModel('loomy', 'GLM-5.3-Flash')
+  assert.deepEqual(
+    glm.reasoning?.efforts.map((e) => ({ id: String(e.id), name: e.name })),
+    [
+      { id: 'off', name: 'Off' },
+      { id: 'low', name: 'Low' },
+      { id: 'medium', name: 'Medium' },
+      { id: 'high', name: 'High' },
+      { id: 'xhigh', name: 'Xhigh' },
+    ],
+  )
+  assert.equal(glm.reasoning?.defaultEffort, 'high')
+
+  const spark = await adapter.resolveModel('loomy', 'spark-x2.6')
+  assert.equal(spark.reasoning?.defaultEffort, 'off')
+
+  const ds = await adapter.resolveModel('loomy', 'deepseek-v4-flash-1017')
+  assert.equal(ds.reasoning?.defaultEffort, 'low')
+
+  const autoModel = await adapter.resolveModel('loomy', 'auto')
+  assert.equal(autoModel.reasoning, undefined)
+
+  // Verify POST /models/save normalizes none -> off and emits llm/models-updated
+  const saveRoute = registeredRoutes.find((r) => r.path === '/plugins/dsh-connect-loomy/models/save')
+  assert.ok(saveRoute)
+  let saveStatus = 0
+  let saveBody = ''
+  const saveReq = Object.assign(
+    Readable.from([JSON.stringify({ defaultEfforts: { 'deepseek-v4-flash-1017': 'none', 'GLM-5.3-Flash': 'high' } })]),
+    { method: 'POST', url: '/plugins/dsh-connect-loomy/models/save' },
+  )
+  const saveRes = Object.assign(new Writable({ write(c, _e, cb) { saveBody += c.toString(); cb() } }), {
+    writeHead: (s) => { saveStatus = s },
+  })
+  await saveRoute.handler(saveReq, saveRes)
+  assert.equal(saveStatus, 200)
+  const snap = JSON.parse(saveBody)
+  assert.equal(snap.capabilities.defaultEfforts['deepseek-v4-flash-1017'], 'off')
+  assert.equal(snap.capabilities.defaultEfforts['GLM-5.3-Flash'], 'high')
+  assert.ok(emitted.some((e) => e.event === 'llm/models-updated' && e.args[0] === 'loomy'))
+
+  // Verify LoomyAdapter.stream maps DSH 'off' -> upstream 'none' and honors defaultEffort 'high'
+  const capturedBodies = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/chat/completions')) {
+      capturedBodies.push(JSON.parse(String(init?.body ?? '{}')))
+      return new Response(
+        JSON.stringify({
+          id: 'chatcmpl-test',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({}), { status: 404 })
+  }
+  t.after(() => { globalThis.fetch = origFetch })
+
+  for await (const _chunk of adapter.stream({
+    provider: 'loomy',
+    model: 'GLM-5.3-Flash',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+  })) {}
+  assert.deepEqual(capturedBodies[0]?.reasoning, { effort: 'high' })
+
+  for await (const _chunk of adapter.stream({
+    provider: 'loomy',
+    model: 'GLM-5.3-Flash',
+    reasoningEffort: 'off',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+  })) {}
+  assert.deepEqual(capturedBodies[1]?.reasoning, { effort: 'none' })
+})

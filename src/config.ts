@@ -53,7 +53,16 @@ export function capabilitiesOf(cfg: LoomyConfigShape): LoomyCapabilities {
     poolFailoverEnabled: cfg.poolFailoverEnabled !== false,
     poolOrderIds: Array.isArray(cfg.poolOrderIds) ? cfg.poolOrderIds : [],
     imageModelIds: Array.isArray(cfg.imageModelIds) ? cfg.imageModelIds : [],
-    defaultEfforts: cfg.defaultEfforts && typeof cfg.defaultEfforts === 'object' ? cfg.defaultEfforts : {},
+    defaultEfforts: cfg.defaultEfforts && typeof cfg.defaultEfforts === 'object'
+      ? Object.fromEntries(
+          Object.entries(cfg.defaultEfforts)
+            .filter(([, v]) => typeof v === 'string' && v.trim() !== '')
+            .map(([k, v]) => {
+              const norm = String(v).trim().toLowerCase()
+              return [k, norm === 'none' ? 'off' : norm]
+            }),
+        )
+      : {},
     contextOverrides: cfg.contextOverrides && typeof cfg.contextOverrides === 'object' ? cfg.contextOverrides : {},
   }
 }
