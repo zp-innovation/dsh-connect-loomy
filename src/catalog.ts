@@ -3,6 +3,7 @@ import { staticModels, liveModels } from './protocol.ts'
 
 let cachedAt = 0
 let cachedModels: Record<string, any> | undefined
+let cachedSource: 'remote' | 'fallback' = 'fallback'
 
 export function fallbackModels(): Record<string, any> {
   return staticModels()
@@ -16,8 +17,10 @@ export async function refreshModels(session?: string, force = false): Promise<Re
     const live = session ? await liveModels(session, fallback) : fallback
     cachedModels = live
     cachedAt = now
+    cachedSource = session ? 'remote' : 'fallback'
     return live
   } catch {
+    cachedSource = 'fallback'
     return fallback
   }
 }
@@ -26,7 +29,15 @@ export async function discoveryModels(session?: string): Promise<Record<string, 
   return refreshModels(session)
 }
 
+export function catalogStatus(): { source: 'remote' | 'fallback'; refreshedAtMs?: number } {
+  return {
+    source: cachedSource,
+    ...(cachedAt > 0 ? { refreshedAtMs: cachedAt } : {}),
+  }
+}
+
 export function clearCatalogCache(): void {
   cachedAt = 0
   cachedModels = undefined
+  cachedSource = 'fallback'
 }

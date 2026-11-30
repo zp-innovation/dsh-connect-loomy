@@ -1,31 +1,62 @@
 import z from '@deepseek-ai/schemastery'
-import type { LoomyAccount, LoomyConfigShape } from './types.ts'
+import type { LoomyAccount, LoomyCapabilities, LoomyConfigShape } from './types.ts'
 
 const accountSchema = z.object({
   id: z.string().required(),
   label: z.string().required(),
   session: z.string().required(),
   phone: z.string(),
+  maskedPhone: z.string(),
   userid: z.string(),
+  source: z.string(),
   active: z.boolean(),
   disabled: z.boolean(),
   dailyQuota: z.number(),
   dailyCycleDate: z.string(),
   createdAt: z.number(),
+  lastCheckinDate: z.string(),
+  lastError: z.string(),
 })
 
 export const Config = z.object({
   enabled: z.boolean().default(true).volatile(),
   accounts: z.array(accountSchema).default([]).volatile(),
   activeAccountId: z.string().default('').volatile(),
-  showCreditsInMainUi: z.boolean().default(false).volatile(),
+  showCreditsInMainUi: z.boolean().default(true).volatile(),
+  composerDockPosition: z.string().default('composer').volatile(),
+  pollIntervalSec: z.number().default(300).volatile(),
+  sidebarPanelEnabled: z.boolean().default(false).volatile(),
+  iconStyle: z.string().default('color').volatile(),
   autoCheckin: z.boolean().default(false).volatile(),
+  autoClaimTasks: z.boolean().default(false).volatile(),
+  poolFailoverEnabled: z.boolean().default(true).volatile(),
+  poolOrderIds: z.array(z.string()).default([]).volatile(),
   trustedHosts: z.array(z.string()).default([]).volatile(),
   lastCatalog: z.array(z.any()).default([]).volatile(),
   enabledModelIds: z.array(z.string()).default([]).volatile(),
+  imageModelIds: z.array(z.string()).default([]).volatile(),
+  defaultEfforts: z.dict(z.string()).default({}).volatile(),
+  contextOverrides: z.dict(z.number()).default({}).volatile(),
 })
 
 export type LoomyConfig = LoomyConfigShape
+
+export function capabilitiesOf(cfg: LoomyConfigShape): LoomyCapabilities {
+  return {
+    showComposerCredits: cfg.showCreditsInMainUi !== false,
+    composerDockPosition: cfg.composerDockPosition === 'dock' ? 'dock' : 'composer',
+    pollIntervalSec: typeof cfg.pollIntervalSec === 'number' && cfg.pollIntervalSec >= 30 ? cfg.pollIntervalSec : 300,
+    sidebarPanelEnabled: cfg.sidebarPanelEnabled === true,
+    iconStyle: cfg.iconStyle === 'mono' ? 'mono' : 'color',
+    autoCheckin: cfg.autoCheckin === true,
+    autoClaimTasks: cfg.autoClaimTasks === true,
+    poolFailoverEnabled: cfg.poolFailoverEnabled !== false,
+    poolOrderIds: Array.isArray(cfg.poolOrderIds) ? cfg.poolOrderIds : [],
+    imageModelIds: Array.isArray(cfg.imageModelIds) ? cfg.imageModelIds : [],
+    defaultEfforts: cfg.defaultEfforts && typeof cfg.defaultEfforts === 'object' ? cfg.defaultEfforts : {},
+    contextOverrides: cfg.contextOverrides && typeof cfg.contextOverrides === 'object' ? cfg.contextOverrides : {},
+  }
+}
 
 export function settingsNamespaceOf(ctx: unknown): string {
   const c = ctx as {

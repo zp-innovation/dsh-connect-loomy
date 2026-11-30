@@ -1,0 +1,217 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import type { LoomySnapshot } from '../types.ts'
+import { LOOMY_CARD_CSS } from './styles.ts'
+import { PluginIcon } from './PluginIcon.tsx'
+import { AccountPanel } from './AccountPanel.tsx'
+import { ModelsPanel } from './ModelsPanel.tsx'
+import { CapabilitiesPanel } from './CapabilitiesPanel.tsx'
+import { DiagPanel } from './DiagPanel.tsx'
+
+const BASE_ROUTE = '/plugins/dsh-connect-loomy'
+
+export function resolveRequestUrl(logical: string): string {
+  const base = typeof document !== 'undefined' ? document.baseURI : undefined
+  if (!base) return logical
+  try {
+    const u = new URL(logical.replace(/^\//, ''), base)
+    return u.pathname + u.search
+  } catch {
+    return logical
+  }
+}
+
+export async function apiFetch<T = any>(subPath: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(resolveRequestUrl(`${BASE_ROUTE}${subPath}`), {
+    credentials: 'same-origin',
+    ...init,
+    headers: {
+      accept: 'application/json',
+      ...(init?.body ? { 'content-type': 'application/json' } : {}),
+      ...(init?.headers ?? {}),
+    },
+  })
+  const text = await res.text()
+  let data: any
+  try { data = text ? JSON.parse(text) : {} } catch { throw new Error(`Invalid response (${res.status})`) }
+  if (!res.ok || data?.error) throw new Error(data?.error || `Request failed (${res.status})`)
+  return data as T
+}
+
+function dotColor(status?: LoomySnapshot['status'], enabled = true): string {
+  if (!enabled) return 'var(--dsw-alias-label-dimmed, #71717a)'
+  if (status === 'signed-in') return 'var(--dsw-alias-state-success-primary, #22a06b)'
+  if (status === 'error') return 'var(--dsw-alias-state-error-primary, #d92d20)'
+  return 'var(--dsw-alias-label-dimmed, #71717a)'
+}
+
+export function LoomyCard(props: {
+  surface?: 'settings' | 'main'
+  backToConversation?: () => void
+  onSidebarPanelChanged?: (enabled: boolean) => void
+}) {
+  const [panel, setPanel] = useState<'accounts' | 'models' | 'capabilities' | 'diag'>('accounts')
+  const [snapshot, setSnapshot] = useState<LoomySnapshot | undefined>()
+  const [loadErr, setLoadErr] = useState<string | undefined>()
+  const [toggling, setToggling] = useState(false)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    if (typeof document !== 'undefined') {
+      const cssId = 'dsh-connect-loomy/client.css'
+      let tag = document.querySelector(`style[data-plugin-css="${cssId}"]`) as HTMLStyleElement | null
+      if (!tag) {
+        tag = document.createElement('style')
+        tag.dataset.plugin = 'dsh-connect-loomy'
+        tag.dataset.pluginCss = cssId
+        document.head.appendChild(tag)
+      }
+      tag.textContent = LOOMY_CARD_CSS
+    }
+    return () => { mounted.current = false }
+  }, [])
+
+  const refresh = useCallback(async (detail = true) => {
+    try {
+      const snap = await apiFetch<LoomySnapshot>(`/snapshot${detail ? '?detail=1' : ''}`)
+      if (!mounted.current) return
+      setSnapshot(snap)
+      setLoadErr(undefined)
+    } catch (e: any) {
+      if (!mounted.current) return
+      setLoadErr(e?.message || String(e))
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh(true)
+  }, [refresh])
+
+  useEffect(() => {
+    const sec = snapshot?.capabilities.pollIntervalSec ?? 300
+    const timer = setInterval(() => { void refresh(false) }, Math.max(30, sec) * 1000)
+    return () => clearInterval(timer)
+  }, [snapshot?.capabilities.pollIntervalSec, refresh])
+
+  const toggleEnabled = async (enabled: boolean) => {
+    setToggling(true)
+    try {
+      const snap = await apiFetch<LoomySnapshot>('/toggle', {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      })
+      if (mounted.current) setSnapshot(snap)
+    } catch (e: any) {
+      if (mounted.current) setLoadErr(e?.message || String(e))
+    } finally {
+      if (mounted.current) setToggling(false)
+    }
+  }
+
+  const iconMono = snapshot?.capabilities.iconStyle === 'mono'
+  const enabled = snapshot?.enabled !== false
+
+  const innerBody = (
+    <div className="dsm-loomy-usage">
+      <div className="dsm-loomy-status-bar">
+        <div className="dsm-loomy-status-left">
+          <span className="dsm-loomy-dot" style={{ background: dotColor(snapshot?.status, enabled) }} />
+          <span>
+            Loomy · 讯飞聚合
+            {snapshot?.activeAccountName ? ` · ${snapshot.activeAccountName}` : ''}
+          </span>
+          {snapshot?.credits ? (
+            <span className="dsm-loomy-badge dsm-loomy-badge-blue">
+              {snapshot.credits.total.toLocaleString()} 积分
+            </span>
+          ) : null}
+        </div>
+        <label className="dsm-loomy-switch">
+          <span>{enabled ? '已启用' : '已停用'}</span>
+          <input
+            type="checkbox"
+            checked={enabled}
+            disabled={toggling}
+            onChange={(e) => { void toggleEnabled(e.target.checked) }}
+          />
+        </label>
+      </div>
+
+      <div className="dsm-loomy-panels" role="tablist">
+        {(
+          [
+            ['accounts', '账号与积分'],
+            ['models', `模型 (${snapshot?.models.length ?? 0})`],
+            ['capabilities', '界面与能力'],
+            ['diag', '诊断'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={panel === id}
+            className="dsm-loomy-panel-tab"
+            onClick={() => setPanel(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {loadErr ? <p className="dsm-loomy-error" role="alert">{loadErr}</p> : null}
+      {snapshot && !enabled ? (
+        <p className="dsm-loomy-off-notice">当前 Loomy 供应商已停用，开启上方开关后可在 DSH 模型选择器中使用。</p>
+      ) : null}
+
+      {snapshot ? (
+        <>
+          <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'accounts'}>
+            <AccountPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={setSnapshot} />
+          </div>
+          <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'models'}>
+            <ModelsPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={setSnapshot} />
+          </div>
+          <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'capabilities'}>
+            <CapabilitiesPanel
+              snapshot={snapshot}
+              apiFetch={apiFetch}
+              onUpdate={setSnapshot}
+              onSidebarPanelChanged={props.onSidebarPanelChanged}
+            />
+          </div>
+          <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'diag'}>
+            <DiagPanel snapshot={snapshot} />
+          </div>
+        </>
+      ) : (
+        <p className="dsm-loomy-sub">正在加载 Loomy 状态…</p>
+      )}
+    </div>
+  )
+
+  const pageHead = (
+    <div className={props.surface === 'settings' ? 'dsm-loomy-page-head dsm-loomy-settings-head' : 'dsm-loomy-page-head'}>
+      {props.surface === 'main' && props.backToConversation !== undefined ? (
+        <button type="button" className="dsm-loomy-page-back" onClick={props.backToConversation}>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M10 3.5 5.5 8l4.5 4.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span>返回会话</span>
+        </button>
+      ) : null}
+      <PluginIcon className="dsm-loomy-page-icon" mono={iconMono} />
+      <span className="dsm-loomy-page-title">接入使用 Loomy 积分与模型（dsh-connect-loomy）</span>
+      <span className="dsm-loomy-page-desc">
+        在 DSH 中使用讯飞聚合 Loomy 模型：支持本机客户端一键导入、手机短信登录与多账号故障转移、每日签到/新手任务/邀请码、逐模型图片与推理强度配置，以及官方链路追踪与流式合成。
+      </span>
+    </div>
+  )
+
+  return (
+    <div className={props.surface === 'settings' ? 'dsm-loomy-page dsm-loomy-settings' : 'dsm-loomy-page'}>
+      {pageHead}
+      <div className="dsm-loomy-page-body">{innerBody}</div>
+    </div>
+  )
+}

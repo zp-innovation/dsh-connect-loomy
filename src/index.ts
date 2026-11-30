@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { LlmDiscoveredModel, ModelModality } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { Config, settingsNamespaceOf as implSettingsNamespaceOf } from './config.ts'
+import { Config, capabilitiesOf, settingsNamespaceOf as implSettingsNamespaceOf } from './config.ts'
 import { LOOMY_PLUGIN_NAME, LOOMY_PROVIDER, LOOMY_PROVIDER_NAME } from './constants.ts'
 import { createLoomyAdapter } from './adapter.ts'
 import { registerRoutes } from './routes.ts'
@@ -31,15 +31,27 @@ export function apply(ctx: Context, config: any): void {
   const discoveryHandle = ctx.llm.registerModelDiscovery(settingsNs, async (request) => {
     if (request?.provider && request.provider !== LOOMY_PROVIDER) return []
     const cfg = await readConfig(ctx)
+    if (cfg.enabled === false) return []
+    const caps = capabilitiesOf(cfg)
     const active = readAccounts(cfg).find((a) => a.id === cfg.activeAccountId) ?? readAccounts(cfg)[0]
     const models = await refreshModels(active?.session)
-    return Object.values(models).map((m: any): LlmDiscoveredModel => {
-      const modalities: ModelModality[] = m?.capabilities?.input?.image ? ['text', 'image'] : ['text']
-      const contextWindow = Number(m?.limit?.context ?? 0)
+    const all = Object.values(models)
+    const list = cfg.enabledModelIds?.length
+      ? all.filter((m: any) => cfg.enabledModelIds!.includes(m.id))
+      : all
+    return list.map((m: any): LlmDiscoveredModel => {
+      const id = String(m?.id ?? '')
+      const imgAllowed = caps.imageModelIds.length ? caps.imageModelIds.includes(id) : Boolean(m?.capabilities?.input?.image)
+      const modalities: ModelModality[] = imgAllowed ? ['text', 'image'] : ['text']
+      const rawCtx = Number(m?.limit?.context ?? 0)
+      const overrideCtx = caps.contextOverrides[id]
+      const contextWindow = typeof overrideCtx === 'number' && overrideCtx > 0
+        ? (rawCtx > 0 ? Math.min(rawCtx, overrideCtx) : overrideCtx)
+        : rawCtx
       const maxTokens = Number(m?.limit?.output ?? 0)
       return {
-        id: String(m?.id ?? ''),
-        name: String(m?.name || m?.id || ''),
+        id,
+        name: String(m?.name || id),
         ...(contextWindow > 0 ? { contextWindow } : {}),
         ...(maxTokens > 0 ? { maxTokens } : {}),
         inputModalities: modalities,

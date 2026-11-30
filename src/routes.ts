@@ -3,10 +3,17 @@ import type { Context } from '@deepseek-ai/cordis'
 import { LOOMY_ROUTE_PREFIX } from './constants.ts'
 import { readConfig, writeConfig } from './store.ts'
 import { accountFromSession, readAccounts, upsertAccount, removeAccount, selectAccount } from './accounts.ts'
-import { fetchBalances, sendSmsCode, loginBySmsCode, claimDailyQuota, fetchOnboarding, claimAllTasks, readUsage, publicUsage, credentialOf } from './protocol.ts'
+import {
+  _pure, bindInviteCode, claimAllTasks, credentialOf, fetchBalances, fetchOnboarding,
+  loginBySmsCode, publicUsage, readUsage, sendSmsCode,
+} from './protocol.ts'
 import { refreshModels } from './catalog.ts'
 import { readLogs } from './logger.ts'
 import { publicAccount, settingsNamespaceOf } from './config.ts'
+import {
+  buildSnapshot, checkinAccount, clearAccountCreditCache,
+  importDesktopIntoPool, recordFailure, runModelProbe,
+} from './snapshot.ts'
 
 const MAX_BODY_BYTES = 1024 * 1024
 
@@ -77,44 +84,67 @@ export function registerRoutes(ctx: Context): void {
               const url = new URL(req.url ?? '/', 'http://127.0.0.1')
               await fn(req, res, url)
             } catch (error: any) {
-              sendJson(res, 500, { error: error?.message || String(error) })
+              const msg = error?.message || String(error)
+              recordFailure(msg)
+              sendJson(res, 500, { error: msg })
             }
           },
         })
         disposers.push(() => disposeHandle(handle))
       } else if (typeof server[method.toLowerCase()] === 'function') {
-        // Fallback for mock servers in unit tests
         server[method.toLowerCase()](fullPath, async (c: any) => {
           const fakeReq = { method, url: fullPath, body: c?.body } as unknown as IncomingMessage
           const fakeRes = {
-            writeHead: (status: number) => ({ end: (text: string) => c.status(status).json(JSON.parse(text)) }),
-            end: () => {},
-          } as unknown as ServerResponse
+            _status: 200,
+            writeHead: (status: number) => { fakeRes._status = status },
+            end: (text: string) => c.status(fakeRes._status || 200).json(JSON.parse(text)),
+          } as any
           const url = new URL('http://127.0.0.1' + fullPath)
           if (c?.query && typeof c.query === 'object') {
             for (const [k, v] of Object.entries(c.query)) {
               if (v !== undefined) url.searchParams.set(k, String(v))
             }
           }
-          await fn(fakeReq, {
-            writeHead: (status: number) => { (fakeRes as any)._status = status },
-            end: (text: string) => c.status((fakeRes as any)._status || 200).json(JSON.parse(text)),
-          } as unknown as ServerResponse, url)
+          await fn(fakeReq, fakeRes as ServerResponse, url)
         })
       }
     }
 
-    mount('/status', 'GET', async (_req, res) => {
-      const cfg = await readConfig(ctx)
-      const accounts = readAccounts(cfg).map(publicAccount)
-      const activeAccount = readAccounts(cfg).find((a) => a.id === cfg.activeAccountId) ?? readAccounts(cfg)[0]
+    mount('/status', 'GET', async (_req, res, url) => {
+      const detail = url.searchParams.get('detail') === '1'
+      const snap = await buildSnapshot(ctx, { detail })
+      sendJson(res, 200, snap)
+    })
+
+    mount('/snapshot', 'GET', async (_req, res, url) => {
+      const detail = url.searchParams.get('detail') === '1'
+      const forceCredits = url.searchParams.get('refresh') === '1'
+      const snap = await buildSnapshot(ctx, { detail, forceCredits })
+      sendJson(res, 200, snap)
+    })
+
+    mount('/toggle', 'POST', async (req, res) => {
+      const body = await readJsonBody(req)
+      await writeConfig(ctx, { enabled: body.enabled !== false })
+      refreshDiscovery(ctx)
+      sendJson(res, 200, await buildSnapshot(ctx))
+    })
+
+    mount('/account-credits', 'GET', async (_req, res, url) => {
+      const force = url.searchParams.get('refresh') === '1'
+      const snap = await buildSnapshot(ctx, { forceCredits: force })
       sendJson(res, 200, {
-        plugin: 'dsh-connect-loomy',
-        enabled: cfg.enabled !== false,
-        accounts,
-        activeAccountId: cfg.activeAccountId || activeAccount?.id || '',
-        models: Object.keys(await refreshModels(activeAccount?.session)).length,
-        logs: readLogs(50),
+        accounts: snap.accounts.map((a) => ({
+          id: a.id,
+          accountName: a.label || a.maskedPhone || a.phone || a.id,
+          selected: a.current,
+          current: a.current,
+          credits: a.credits?.total,
+          daily: a.credits?.daily,
+          permanent: a.credits?.permanent,
+          dailyQuota: a.credits?.dailyQuota,
+          nearestExpiryMs: a.credits?.dailyResetAt ? Date.parse(a.credits.dailyResetAt) : undefined,
+        })),
       })
     })
 
@@ -123,33 +153,37 @@ export function registerRoutes(ctx: Context): void {
       const session = typeof body.session === 'string' ? body.session.trim() : ''
       if (!session) return sendJson(res, 400, { error: '缺少 session' })
       const cfg = await readConfig(ctx)
-      const account = accountFromSession(session, { label: body.label, phone: body.phone, userid: body.userid })
+      const account = accountFromSession(session, {
+        label: body.label,
+        phone: body.phone,
+        userid: body.userid,
+        source: 'manual',
+      })
       const accounts = upsertAccount(cfg, account)
       await writeConfig(ctx, { accounts, activeAccountId: cfg.activeAccountId || account.id })
+      clearAccountCreditCache(account.id)
       refreshDiscovery(ctx)
-      sendJson(res, 200, { ok: true, account: publicAccount(account) })
+      sendJson(res, 200, { ok: true, account: publicAccount(account), snapshot: await buildSnapshot(ctx, { detail: true }) })
     })
 
     mount('/accounts/desktop', 'POST', async (_req, res) => {
-      const { readDesktopSession } = await import('./protocol.ts')
-      const found = readDesktopSession()
-      if (!found?.session) return sendJson(res, 404, { error: '未在本机 Loomy 桌面端找到登录态' })
-      const cfg = await readConfig(ctx)
-      const account = accountFromSession(found.session, { phone: found.phone, userid: found.userid, label: found.maskedPhone || found.phone })
-      const accounts = upsertAccount(cfg, account)
-      await writeConfig(ctx, { accounts, activeAccountId: cfg.activeAccountId || account.id })
-      refreshDiscovery(ctx)
-      sendJson(res, 200, { ok: true, account: publicAccount(account) })
+      try {
+        await importDesktopIntoPool(ctx)
+        refreshDiscovery(ctx)
+        sendJson(res, 200, { ok: true, snapshot: await buildSnapshot(ctx, { detail: true }) })
+      } catch (error: any) {
+        sendJson(res, 404, { error: error?.message || String(error) })
+      }
     })
 
     mount('/accounts/select', 'POST', async (req, res) => {
       const body = await readJsonBody(req)
       const cfg = await readConfig(ctx)
       try {
-        const activeAccountId = selectAccount(cfg, String(body.id || ''))
+        const activeAccountId = selectAccount(cfg, String(body.id || body.accountId || ''))
         await writeConfig(ctx, { activeAccountId })
         refreshDiscovery(ctx)
-        sendJson(res, 200, { ok: true, activeAccountId })
+        sendJson(res, 200, { ok: true, activeAccountId, snapshot: await buildSnapshot(ctx, { detail: true }) })
       } catch (error: any) {
         sendJson(res, 400, { error: error?.message || String(error) })
       }
@@ -158,18 +192,20 @@ export function registerRoutes(ctx: Context): void {
     mount('/accounts/remove', 'POST', async (req, res) => {
       const body = await readJsonBody(req)
       const cfg = await readConfig(ctx)
-      const accounts = removeAccount(cfg, String(body.id || ''))
+      const targetId = String(body.id || body.accountId || '')
+      const accounts = removeAccount(cfg, targetId)
       const activeAccountId = accounts.some((a) => a.id === cfg.activeAccountId) ? cfg.activeAccountId : (accounts[0]?.id ?? '')
       await writeConfig(ctx, { accounts, activeAccountId })
+      clearAccountCreditCache(targetId)
       refreshDiscovery(ctx)
-      sendJson(res, 200, { ok: true, accounts: accounts.map(publicAccount) })
+      sendJson(res, 200, { ok: true, accounts: accounts.map(publicAccount), snapshot: await buildSnapshot(ctx, { detail: true }) })
     })
 
     mount('/sms/send', 'POST', async (req, res) => {
       const body = await readJsonBody(req)
       try {
-        const result = await sendSmsCode(String(body.phone || ''))
-        sendJson(res, 200, { ok: true, msgid: result?.msgid ?? result })
+        const msgid = await sendSmsCode(String(body.phone || ''))
+        sendJson(res, 200, { ok: true, msgid, maskedPhone: _pure.maskPhone(String(body.phone || '')) })
       } catch (error: any) {
         sendJson(res, 400, { error: error?.message || String(error) })
       }
@@ -181,11 +217,19 @@ export function registerRoutes(ctx: Context): void {
         const result = await loginBySmsCode(String(body.phone || ''), String(body.code || ''), String(body.msgid || ''))
         if (!result?.session) throw new Error('上游未返回 session')
         const cfg = await readConfig(ctx)
-        const account = accountFromSession(result.session, { phone: body.phone, userid: result.userid, label: body.phone })
+        const masked = _pure.maskPhone(String(body.phone || ''))
+        const account = accountFromSession(result.session, {
+          phone: body.phone,
+          maskedPhone: masked || undefined,
+          userid: result.userid,
+          label: masked || String(body.phone || result.userid),
+          source: 'sms',
+        })
         const accounts = upsertAccount(cfg, account)
         await writeConfig(ctx, { accounts, activeAccountId: account.id })
+        clearAccountCreditCache(account.id)
         refreshDiscovery(ctx)
-        sendJson(res, 200, { ok: true, account: publicAccount(account) })
+        sendJson(res, 200, { ok: true, account: publicAccount(account), snapshot: await buildSnapshot(ctx, { detail: true }) })
       } catch (error: any) {
         sendJson(res, 400, { error: error?.message || String(error) })
       }
@@ -196,6 +240,73 @@ export function registerRoutes(ctx: Context): void {
       const account = readAccounts(cfg).find((a) => a.id === cfg.activeAccountId) ?? readAccounts(cfg)[0]
       const models = await refreshModels(account?.session, url.searchParams.get('force') === '1')
       sendJson(res, 200, { ok: true, models: Object.values(models) })
+    })
+
+    mount('/models/refresh', 'POST', async (_req, res) => {
+      sendJson(res, 200, await buildSnapshot(ctx, { forceModels: true }))
+    })
+
+    mount('/models/save', 'POST', async (req, res) => {
+      const body = await readJsonBody(req)
+      const patch: Record<string, unknown> = {}
+      if (Array.isArray(body.visibleModelIds)) patch.enabledModelIds = body.visibleModelIds.map(String)
+      if (Array.isArray(body.imageModelIds)) patch.imageModelIds = body.imageModelIds.map(String)
+      if (body.defaultEfforts && typeof body.defaultEfforts === 'object') patch.defaultEfforts = body.defaultEfforts
+      if (body.contextOverrides && typeof body.contextOverrides === 'object') patch.contextOverrides = body.contextOverrides
+      await writeConfig(ctx, patch)
+      refreshDiscovery(ctx)
+      sendJson(res, 200, await buildSnapshot(ctx))
+    })
+
+    mount('/models/probe', 'POST', async (req, res) => {
+      const body = await readJsonBody(req)
+      const modelId = String(body.modelId || '')
+      if (!modelId) return sendJson(res, 400, { error: '缺少 modelId' })
+      const probe = await runModelProbe(ctx, modelId, body.speedtest === true)
+      const snap = await buildSnapshot(ctx)
+      sendJson(res, 200, { ok: true, probe, probes: snap.probes, snapshot: snap })
+    })
+
+    mount('/models/probe-batch', 'POST', async (req, res) => {
+      const body = await readJsonBody(req)
+      const snapBefore = await buildSnapshot(ctx)
+      const mode = String(body.mode || 'enabled')
+      const targetIds = mode === 'all'
+        ? snapBefore.models.map((m) => m.id)
+        : snapBefore.visibleModelIds
+      const speedtest = mode === 'speedtest'
+      for (const id of targetIds) {
+        await runModelProbe(ctx, id, speedtest)
+      }
+      const snapAfter = await buildSnapshot(ctx)
+      sendJson(res, 200, { ok: true, probes: snapAfter.probes, snapshot: snapAfter })
+    })
+
+    mount('/capabilities/save', 'POST', async (req, res) => {
+      const body = await readJsonBody(req)
+      const patch: Record<string, unknown> = {}
+      if (typeof body.showComposerCredits === 'boolean') patch.showCreditsInMainUi = body.showComposerCredits
+      if (body.composerDockPosition === 'dock' || body.composerDockPosition === 'composer') patch.composerDockPosition = body.composerDockPosition
+      if (typeof body.pollIntervalSec === 'number') patch.pollIntervalSec = Math.max(30, Math.round(body.pollIntervalSec))
+      if (typeof body.sidebarPanelEnabled === 'boolean') patch.sidebarPanelEnabled = body.sidebarPanelEnabled
+      if (body.iconStyle === 'mono' || body.iconStyle === 'color') patch.iconStyle = body.iconStyle
+      if (typeof body.autoCheckin === 'boolean') patch.autoCheckin = body.autoCheckin
+      if (typeof body.autoClaimTasks === 'boolean') patch.autoClaimTasks = body.autoClaimTasks
+      if (typeof body.poolFailoverEnabled === 'boolean') patch.poolFailoverEnabled = body.poolFailoverEnabled
+      if (Array.isArray(body.poolOrderIds)) patch.poolOrderIds = body.poolOrderIds.map(String)
+      await writeConfig(ctx, patch)
+      sendJson(res, 200, await buildSnapshot(ctx))
+    })
+
+    mount('/pool/save', 'POST', async (req, res) => {
+      const body = await readJsonBody(req)
+      const patch: Record<string, unknown> = {}
+      if (typeof body.poolFailoverEnabled === 'boolean') patch.poolFailoverEnabled = body.poolFailoverEnabled
+      if (typeof body.autoCheckin === 'boolean') patch.autoCheckin = body.autoCheckin
+      if (typeof body.autoClaimTasks === 'boolean') patch.autoClaimTasks = body.autoClaimTasks
+      if (Array.isArray(body.poolOrderIds)) patch.poolOrderIds = body.poolOrderIds.map(String)
+      await writeConfig(ctx, patch)
+      sendJson(res, 200, await buildSnapshot(ctx))
     })
 
     mount('/usage', 'GET', async (_req, res) => {
@@ -212,26 +323,47 @@ export function registerRoutes(ctx: Context): void {
 
     mount('/checkin', 'POST', async (req, res) => {
       const body = await readJsonBody(req)
-      const cfg = await readConfig(ctx)
-      const account = body.id
-        ? readAccounts(cfg).find((a) => a.id === body.id)
-        : (readAccounts(cfg).find((a) => a.id === cfg.activeAccountId) ?? readAccounts(cfg)[0])
-      if (!account) return sendJson(res, 404, { error: '没有可用账号' })
       try {
-        const result = await claimDailyQuota(account.session, { inviteCode: body.inviteCode, deviceId: body.deviceId })
-        let tasks: any = { skipped: true }
-        if (body.tasks === true) {
-          try {
-            const onboarding = await fetchOnboarding(account.session)
-            tasks = await claimAllTasks(account.session, (onboarding as any)?.tasks ?? [])
-          } catch (error: any) {
-            tasks = { skipped: false, error: error?.message || String(error) }
-          }
-        }
-        sendJson(res, 200, { ok: true, result, tasks, outcome: result?.alreadyProcessed ? 'done' : 'claimed' })
+        const out = await checkinAccount(ctx, body.id || body.accountId, {
+          inviteCode: body.inviteCode,
+          claimTasks: body.tasks === true,
+        })
+        const snapshot = await buildSnapshot(ctx, { detail: true, forceCredits: true })
+        sendJson(res, 200, { ok: out.outcome !== 'failed', ...out, snapshot })
       } catch (error: any) {
         sendJson(res, 400, { error: error?.message || String(error), outcome: 'failed' })
       }
+    })
+
+    mount('/tasks/claim', 'POST', async (req, res) => {
+      const body = await readJsonBody(req)
+      const cfg = await readConfig(ctx)
+      const account = readAccounts(cfg).find((a) => a.id === cfg.activeAccountId) ?? readAccounts(cfg)[0]
+      if (!account) return sendJson(res, 404, { error: '没有可用账号' })
+      try {
+        const ob = await fetchOnboarding(account.session)
+        const targetKey = typeof body.key === 'string' && body.key ? body.key : undefined
+        const tasksObj = targetKey ? { [targetKey]: false } : ((ob as any)?.tasks ?? {})
+        const tasks = await claimAllTasks(account.session, tasksObj)
+        clearAccountCreditCache(account.id)
+        const snapshot = await buildSnapshot(ctx, { detail: true, forceCredits: true })
+        sendJson(res, 200, { ok: true, tasks, snapshot })
+      } catch (error: any) {
+        sendJson(res, 400, { error: error?.message || String(error) })
+      }
+    })
+
+    mount('/invite/bind', 'POST', async (req, res) => {
+      const body = await readJsonBody(req)
+      const cfg = await readConfig(ctx)
+      const account = readAccounts(cfg).find((a) => a.id === cfg.activeAccountId) ?? readAccounts(cfg)[0]
+      if (!account) return sendJson(res, 404, { error: '没有可用账号' })
+      const code = _pure.normalizeInviteCode(String(body.inviteCode || body.code || ''))
+      if (!code) return sendJson(res, 400, { error: '邀请码格式无效（6位字母/数字）' })
+      const result = await bindInviteCode(account.session, code)
+      clearAccountCreditCache(account.id)
+      const snapshot = await buildSnapshot(ctx, { detail: true, forceCredits: true })
+      sendJson(res, result.ok ? 200 : 400, { ...result, snapshot })
     })
 
     mount('/logs', 'GET', async (_req, res, url) => {

@@ -15,21 +15,26 @@ import {
 import { LOOMY_PROVIDER, LOOMY_PROVIDER_NAME } from './constants.ts'
 import { chatFetch, credentialOf, readUsage } from './protocol.ts'
 import { discoveryModels } from './catalog.ts'
-import { readConfig } from './store.ts'
+import { readConfig, writeConfig } from './store.ts'
 import { readAccounts } from './accounts.ts'
+import { capabilitiesOf } from './config.ts'
+import { orderedAccountsForPool, recordFailure } from './snapshot.ts'
 import type { LoomyAccount } from './types.ts'
 
 const API_URL = 'https://loomyad.xunfei.cn/api/v1/chat/completions'
 
-function activeAccount(cfg: any): LoomyAccount | undefined {
-  const accounts = readAccounts(cfg)
-  const selected = accounts.find((a) => a.id === cfg.activeAccountId && !a.disabled)
-  return selected ?? accounts.find((a) => a.active && !a.disabled) ?? accounts.find((a) => !a.disabled)
+function candidateAccounts(cfg: any): LoomyAccount[] {
+  const caps = capabilitiesOf(cfg)
+  const ordered = orderedAccountsForPool(readAccounts(cfg), caps.poolOrderIds).filter((a) => !a.disabled)
+  const idx = ordered.findIndex((a) => a.id === cfg.activeAccountId)
+  if (idx <= 0) return ordered
+  return [ordered[idx], ...ordered.slice(0, idx), ...ordered.slice(idx + 1)]
 }
 
-export function toDshModelInfo(m: any): LlmModelInfo {
+export function toDshModelInfo(m: any, imageIds?: string[]): LlmModelInfo {
   const id = String(m?.id ?? '')
-  const modalities: ModelModality[] = m?.capabilities?.input?.image ? ['text', 'image'] : ['text']
+  const imgAllowed = imageIds ? imageIds.includes(id) : Boolean(m?.capabilities?.input?.image)
+  const modalities: ModelModality[] = imgAllowed ? ['text', 'image'] : ['text']
   return {
     provider: LOOMY_PROVIDER,
     id,
@@ -38,9 +43,15 @@ export function toDshModelInfo(m: any): LlmModelInfo {
   }
 }
 
-export function toDshResolvedModelInfo(m: any): LlmResolvedModelInfo {
-  const base = toDshModelInfo(m)
-  const contextWindow = Number(m?.limit?.context ?? m?.contextWindow ?? 0)
+export function toDshResolvedModelInfo(m: any, cfg?: any): LlmResolvedModelInfo {
+  const caps = cfg ? capabilitiesOf(cfg) : undefined
+  const base = toDshModelInfo(m, caps?.imageModelIds?.length ? caps.imageModelIds : undefined)
+  const id = String(m?.id ?? '')
+  const rawCtx = Number(m?.limit?.context ?? m?.contextWindow ?? 0)
+  const overrideCtx = caps?.contextOverrides?.[id]
+  const contextWindow = typeof overrideCtx === 'number' && overrideCtx > 0
+    ? (rawCtx > 0 ? Math.min(rawCtx, overrideCtx) : overrideCtx)
+    : rawCtx
   const outputLimit = Number(m?.limit?.output ?? m?.maxTokens ?? 0)
   const effortKeys = Object.keys(m?.variants ?? {})
   return {
@@ -50,7 +61,7 @@ export function toDshResolvedModelInfo(m: any): LlmResolvedModelInfo {
     ...(effortKeys.length > 0
       ? {
           reasoning: {
-            efforts: effortKeys.map((id) => ({ id: ReasoningEffortId(id), name: id })),
+            efforts: effortKeys.map((eid) => ({ id: ReasoningEffortId(eid), name: eid })),
           },
         }
       : {}),
@@ -154,31 +165,34 @@ export class LoomyAdapter extends LlmAdapter {
 
   async listModels(_provider: string): Promise<readonly LlmModelInfo[]> {
     const cfg = await readConfig(this.ctx)
-    const account = activeAccount(cfg)
+    const caps = capabilitiesOf(cfg)
+    const account = candidateAccounts(cfg)[0]
     const map = await discoveryModels(account?.session)
     const all = Object.values(map)
     const filtered = cfg?.enabledModelIds?.length
       ? all.filter((m: any) => cfg.enabledModelIds!.includes(m.id))
       : all
-    return filtered.map(toDshModelInfo)
+    const imgIds = caps.imageModelIds.length ? caps.imageModelIds : undefined
+    return filtered.map((m) => toDshModelInfo(m, imgIds))
   }
 
   async resolveModel(_provider: string, model: string): Promise<LlmResolvedModelInfo> {
     const cfg = await readConfig(this.ctx)
-    const account = activeAccount(cfg)
+    const account = candidateAccounts(cfg)[0]
     const map = await discoveryModels(account?.session)
     const found = map[model] ?? Object.values(map).find((m: any) => m.id === model)
-    if (found) return toDshResolvedModelInfo(found)
+    if (found) return toDshResolvedModelInfo(found, cfg)
     return { provider: LOOMY_PROVIDER, id: model, name: model, inputModalities: ['text'] }
   }
 
   async *stream(options: GenerateOptions): AsyncGenerator<StreamChunk> {
     const cfg = await readConfig(this.ctx)
     if (cfg.enabled === false) throw new Error('Loomy provider is disabled')
-    const account = activeAccount(cfg)
-    if (!account) throw Object.assign(new Error('尚未添加 Loomy 账号，请在插件设置中导入会话或短信登录'), { status: 401 })
-    const credential = credentialOf(account.session)
-    const usage = await readUsage(credential).catch(() => undefined)
+    const caps = capabilitiesOf(cfg)
+    const candidates = candidateAccounts(cfg)
+    if (!candidates.length) throw Object.assign(new Error('尚未添加 Loomy 账号，请在插件设置中导入会话或短信登录'), { status: 401 })
+    const maxTry = caps.poolFailoverEnabled ? candidates.length : 1
+
     const body: any = {
       model: options.model,
       messages: toOpenAiMessages(options),
@@ -197,24 +211,46 @@ export class LoomyAdapter extends LlmAdapter {
     if (typeof options.temperature === 'number') body.temperature = options.temperature
     if (typeof options.maxTokens === 'number') body.max_tokens = options.maxTokens
     if (Array.isArray(options.stop) && options.stop.length) body.stop = options.stop
-    if (options.reasoningEffort) body.reasoning = { effort: options.reasoningEffort }
+    const effort = options.reasoningEffort ?? caps.defaultEfforts[options.model]
+    if (effort) body.reasoning = { effort }
 
-    const response = await chatFetch({
-      input: API_URL,
-      init: {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: options.signal,
-      },
-      credential,
-      session: credential.session,
-      usageValue: usage,
-    })
-    if (!response.ok) {
-      const text = await response.text().catch(() => '')
-      throw Object.assign(new Error(text || 'Loomy upstream error ' + response.status), { status: response.status })
+    let response: Response | undefined
+    let lastErr: Error | undefined
+    for (let i = 0; i < maxTry; i++) {
+      const account = candidates[i]
+      const credential = _pureCredential(account)
+      const usage = await readUsage(credential).catch(() => undefined)
+      try {
+        const res = await chatFetch({
+          input: API_URL,
+          init: {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+            signal: options.signal,
+          },
+          credential,
+          session: credential.session,
+          usageValue: usage,
+        })
+        if (res.ok) {
+          response = res
+          if (i > 0 && caps.poolFailoverEnabled) {
+            await writeConfig(this.ctx, { activeAccountId: account.id }).catch(() => {})
+          }
+          break
+        }
+        const text = await res.text().catch(() => '')
+        lastErr = Object.assign(new Error(text || 'Loomy upstream error ' + res.status), { status: res.status })
+        recordFailure(`${options.model} [${account.label}]: ${lastErr.message}`)
+        const retryable = res.status === 401 || res.status === 403 || res.status === 429 || res.status === 503 || res.status === 504 || text.includes('积分')
+        if (!retryable || i + 1 >= maxTry) throw lastErr
+      } catch (err: any) {
+        lastErr = err instanceof Error ? err : new Error(String(err))
+        if (i + 1 >= maxTry) throw lastErr
+      }
     }
+    if (!response) throw lastErr ?? new Error('Loomy upstream failed')
 
     const contentType = response.headers.get('content-type') || ''
     if (!contentType.includes('text/event-stream')) {
@@ -317,6 +353,15 @@ export class LoomyAdapter extends LlmAdapter {
         : { kind: 'stop' as const }
     yield { type: 'finish', reason }
   }
+}
+
+function _pureCredential(account: LoomyAccount): any {
+  const cred = credentialOf(account.session)
+  if (account.dailyQuota) cred.dailyQuota = account.dailyQuota
+  if (account.dailyCycleDate) cred.dailyCycleDate = account.dailyCycleDate
+  if (account.phone) cred.phone = account.phone
+  if (account.userid) cred.accountId = account.userid
+  return cred
 }
 
 export function createLoomyAdapter(ctx: Context): LlmAdapter {

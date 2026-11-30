@@ -57,11 +57,19 @@ test('built lib/client.js registers slots, locale and settings.section cleanly',
   }
   const mockRequire = (spec) => {
     if (spec === 'react') {
-      return {
-        createElement: (...args) => ({ $$mockEl: true, args }),
+      const reactApi = {
+        createElement: (...args) => ({ $mockEl: true, args }),
+        Fragment: Symbol.for('react.fragment'),
         useState: (init) => [init, () => {}],
         useEffect: () => {},
+        useLayoutEffect: () => {},
+        useRef: (v) => ({ current: v }),
+        useCallback: (fn) => fn,
       }
+      return { ...reactApi, default: reactApi }
+    }
+    if (spec === 'react-dom') {
+      return { createPortal: (node) => node }
     }
     return {}
   }
@@ -195,7 +203,7 @@ test('built lib/index.js loads cleanly with real DSH Config/Adapter/WebServer co
   assert.equal(resStatus, 200)
   const parsed = JSON.parse(resBody)
   assert.equal(parsed.plugin, 'dsh-connect-loomy')
-  assert.ok(parsed.models >= 5)
+  assert.ok(Array.isArray(parsed.models) && parsed.models.length >= 5)
 
   const listed = await adapters[0].adapter.listModels('loomy')
   assert.ok(listed.length >= 5)
