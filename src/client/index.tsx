@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 
 export const name = 'dsh-connect-loomy'
-export const inject = ['slots', 'locale']
+export const inject = ['slots']
 
 export const CSS = [
   '.dsm-loomy-page{display:flex;flex-direction:column;gap:16px;padding:16px 0;color:var(--dsw-alias-label-primary,#e6e6e6)}',
@@ -153,20 +153,18 @@ function navOf(ctx: any): any {
 export function apply(ctx: Context): void {
   try {
     registerLocale(ctx)
-    const nav = navOf(ctx)
-    const registerSettingsSection = nav?.registerSettingsSection ?? nav?.registerSettings
-    if (typeof registerSettingsSection !== 'function') {
-      console.warn('[dsh-connect-loomy] settings section API unavailable; HTTP routes remain active')
+    const slots = ctx?.slots
+    if (typeof slots?.inject !== 'function' || typeof slots?.register !== 'function') {
+      console.warn('[dsh-connect-loomy] settings slot API unavailable; HTTP routes remain active')
       return
     }
-    const dispose = registerSettingsSection.call(nav, {
+    ctx.effect(() => slots.inject('settings.section', () => slots.register({
+      name: 'settings.section',
       id: 'dsh-connect-loomy:settings',
-      label: () => zh['nav.panel'],
       order: 35,
-      render: () => h(LoomyPage),
-      detail: true,
-    })
-    ctx.effect(() => () => dispose?.())
+      label: () => zh['nav.panel'],
+      inject: () => ({ t: (key: string) => zh[key] ?? key }),
+    }, LoomyPage)))
   } catch (error) {
     console.error('[dsh-connect-loomy] client apply failed', error)
   }

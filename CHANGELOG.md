@@ -1,3 +1,9 @@
+## 1.0.1 — DSH connector installability fixes
+
+- 修复客户端包重复 `__ModuleLoader__.load` 包装，保证 DSH 只识别一次注册。
+- 设置页改走 DSH `slots.inject('settings.section', …)`，与官方连接器一致。
+- 校验脚本加入单包装、导出符号、注册 id、`dsh.client` 与入口产物检查；补充安装说明。
+
 ## 1.0.0 — DSH connector
 
 - 原地改造为 `dsh-connect-loomy`：Cordis/DSH 插件契约、设置页、HTTP 路由、账号池、模型目录、积分/签到。

@@ -14,7 +14,7 @@ export { Config }
 export function settingsNamespaceOf(ctx: unknown): string { return implSettingsNamespaceOf(ctx) }
 
 export function apply(ctx: Context, config: any): void {
-  log('apply', { version: '1.0.0', enabled: config?.enabled !== false })
+  log('apply', { version: '1.0.1', enabled: config?.enabled !== false })
   const adapter = createLoomyAdapter(ctx)
   const settingsNs = implSettingsNamespaceOf(ctx)
 

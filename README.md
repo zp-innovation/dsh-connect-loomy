@@ -10,6 +10,33 @@
 - HTTP 接口：`/plugins/dsh-connect-loomy/*`（status、accounts、sms、models、usage、checkin、logs）。
 - 凭据脱敏：所有设置页/接口返回账号的 session 均为 `[redacted]`。
 
+## 安装
+
+### 从本地源码安装
+
+```bash
+# 先构建 lib/；link/local 安装不会执行 prepare，lib/ 缺失会被 DSH 拒绝加载
+npm run build
+npm run verify:entries
+
+# <profile> 用实际 profile 名，例如 desktop
+dsh plugin --profile <profile> add ./plugins/dsh-plugin-loomy
+```
+
+安装后重启/刷新 DSH，使客户端 bundle 与 Cordis 插件注册生效。
+
+### 从已发布包安装
+
+```bash
+dsh plugin --profile <profile> add dsh-connect-loomy
+```
+
+npm 包已包含 `lib/` 构建产物，不需要在本地再构建。验证某个安装副本：
+
+```bash
+node scripts/verify-entry-artifacts.mjs < installed-plugin-dir >
+```
+
 ## 构建与校验
 
 ```bash

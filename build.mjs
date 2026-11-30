@@ -35,8 +35,10 @@ const external = [
 ]
 const define = { __DSH_LOOMY_VERSION__: JSON.stringify(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version) }
 
-function pickBuilt(name) {
-  const candidates = [join(out, name + '.js'), join(out, name + '.mjs'), join(out, name + '.cjs')]
+function pickBuilt(name, wrapped = false) {
+  const candidates = wrapped
+    ? [join(out, name + '.js'), join(out, name + '.mjs'), join(out, name + '.cjs')]
+    : [join(out, name + '.mjs'), join(out, name + '.cjs')]
   const found = candidates.find((candidate) => existsSync(candidate))
   if (!found) throw new Error('bundle not emitted for ' + name + ': ' + candidates.join(', '))
   return found
@@ -67,15 +69,15 @@ await bundle(join(root, 'src/index.ts'), 'index', false)
 await bundle(join(root, 'src/bin.ts'), 'bin', false)
 await bundle(join(root, 'src/client/index.tsx'), 'client', true)
 
-for (const name of ['index', 'bin']) {
-  const built = pickBuilt(name)
+for (const name of ['index', 'bin', 'client']) {
+  const built = pickBuilt(name, true)
   if (built !== join(out, name + '.js')) writeFileSync(join(out, name + '.js'), readFileSync(built))
 }
 
 const clientBuilt = pickBuilt('client')
 const raw = readFileSync(clientBuilt, 'utf8')
-const banner = 'window.__ModuleLoader__.load({ id: "dsh-connect-loomy", factory: (require) => { var module = { exports: {} }; var exports = module.exports;\n'
-const footer = '\nreturn module.exports; } });\n'
+const banner = `window.__ModuleLoader__.load({\n  id: "dsh-connect-loomy",\n  factory: (require) => {\n    var module = { exports: {} };\n    var exports = module.exports;\n`
+const footer = '\n    return module.exports;\n  },\n});\n'
 writeFileSync(join(out, 'client.js'), banner + raw + footer)
 
 const decl = [

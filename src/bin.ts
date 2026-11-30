@@ -18,7 +18,7 @@ This plugin is configured from the DSH/agent platform settings UI.
 
 switch (args[0] || 'help') {
   case 'help': case '-h': case '--help': help(); break
-  case 'version': case '-v': case '--version': console.log('1.0.0'); break
+  case 'version': case '-v': case '--version': console.log('1.0.1'); break
   default:
     console.error('Unknown command: ' + args[0])
     help()

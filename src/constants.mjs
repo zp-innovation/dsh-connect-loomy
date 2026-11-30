@@ -109,7 +109,7 @@ export const CLIENT_DEVICE_ID = "web"
  * 认第三方客户端，命中即 403；不显式设置时 fetch 的默认 UA（`node`）同样不合规。
  */
 export const CLIENT_UA = "Loomy|Desktop|Electron|macOS"
-export const CLIENT_VERSION = "1.0.0"
+export const CLIENT_VERSION = "1.0.1"
 
 /**
  * 聊天请求的 `loomy-version` —— 逆向自**官方客户端 0.9.39**（2026-10-10 发布）。

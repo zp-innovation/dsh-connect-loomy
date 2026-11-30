@@ -1,6 +1,6 @@
 {
   "name": "dsh-connect-loomy",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Loomy（讯飞聚合）DSH/agent platform 连接器：账号池、短信/会话登录、模型目录、积分与签到，复用已验证的 Loomy 上游协议。",
   "type": "module",
   "main": "./lib/index.js",
