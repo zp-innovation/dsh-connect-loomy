@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 
 export const name = 'dsh-connect-loomy'
-export const inject = ['slots']
+export const inject = ['slots', 'locale']
 
 export const CSS = [
   '.dsm-loomy-page{display:flex;flex-direction:column;gap:16px;padding:16px 0;color:var(--dsw-alias-label-primary,#e6e6e6)}',
@@ -44,10 +44,25 @@ const en: Record<string, string> = {
 }
 
 const BASE = '/plugins/dsh-connect-loomy'
+function resolveRequestUrl(logical: string): string {
+  const base = typeof document !== 'undefined' ? document.baseURI : undefined
+  if (!base) return logical
+  try {
+    const u = new URL(logical.replace(/^\//, ''), base)
+    return u.pathname + u.search
+  } catch {
+    return logical
+  }
+}
 async function api(path: string, init?: RequestInit): Promise<any> {
-  const response = await fetch(BASE + path, {
+  const response = await fetch(resolveRequestUrl(BASE + path), {
+    credentials: 'same-origin',
     ...init,
-    headers: { 'content-type': 'application/json', ...(init?.headers || {}) },
+    headers: {
+      accept: 'application/json',
+      ...(init?.body ? { 'content-type': 'application/json' } : {}),
+      ...(init?.headers || {}),
+    },
   })
   const text = await response.text()
   let body: any = {}
@@ -140,31 +155,73 @@ function LoomyPage() {
   )
 }
 
-function registerLocale(ctx: any): void {
-  const locale = ctx?.locale ?? ctx?.get?.('locale')
-  if (!locale?.register) return
-  try { locale.register(NS, { zh, en }) } catch { try { locale.register({ [NS]: { zh, en } }) } catch {} }
-}
-
-function navOf(ctx: any): any {
-  return ctx?.get?.('pluginNavigation') ?? ctx?.pluginNavigation ?? ctx?.settingsPlugins
+function LoomyNavIcon(props: { size?: number; active?: boolean }) {
+  const size = typeof props?.size === 'number' && props.size > 0 ? props.size : 16
+  return h('svg', {
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    style: { display: 'block', opacity: props?.active === false ? 0.78 : 1 },
+  },
+    h('rect', { x: 2, y: 2, width: 20, height: 20, rx: 6, fill: 'currentColor', fillOpacity: 0.14, stroke: 'currentColor', strokeWidth: 1.6 }),
+    h('path', { d: 'M8 7v10h8', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+    h('circle', { cx: 15.5, cy: 8.5, r: 1.5, fill: 'currentColor' }),
+  )
 }
 
 export function apply(ctx: Context): void {
   try {
-    registerLocale(ctx)
-    const slots = ctx?.slots
+    const anyCtx = ctx as any
+    const locale = anyCtx?.get?.('locale') ?? anyCtx?.locale
+    if (locale?.register) {
+      try {
+        ctx.effect(() => locale.register(NS, { zh, en }))
+      } catch {
+        try { locale.register({ [NS]: { zh, en } }) } catch {}
+      }
+    }
+    const t = typeof locale?.bind === 'function'
+      ? locale.bind(NS)
+      : (key: string) => zh[key] ?? key
+
+    const slots = anyCtx?.get?.('slots') ?? anyCtx?.slots
     if (typeof slots?.inject !== 'function' || typeof slots?.register !== 'function') {
       console.warn('[dsh-connect-loomy] settings slot API unavailable; HTTP routes remain active')
       return
     }
-    ctx.effect(() => slots.inject('settings.section', () => slots.register({
-      name: 'settings.section',
-      id: 'dsh-connect-loomy:settings',
-      order: 35,
-      label: () => zh['nav.panel'],
-      inject: () => ({ t: (key: string) => zh[key] ?? key }),
-    }, LoomyPage)))
+
+    ctx.effect(() => slots.inject('settings.section', () => {
+      const disposers: Array<() => void> = []
+      disposers.push(slots.register({
+        name: 'settings.section',
+        id: 'dsh-connect-loomy',
+        order: 35,
+        label: () => t('nav.panel'),
+        locale: NS,
+        inject: () => ({ t }),
+      }, LoomyPage))
+
+      try {
+        const iconInject = slots.inject('settings.section.icon', () => {
+          const d = slots.register({
+            name: 'settings.section.icon',
+            id: 'dsh-connect-loomy',
+            locale: NS,
+          }, LoomyNavIcon)
+          disposers.push(d)
+          return d
+        })
+        if (typeof iconInject === 'function') disposers.push(iconInject)
+      } catch {}
+
+      return () => {
+        for (const d of disposers) {
+          try { d() } catch {}
+        }
+      }
+    }))
+    console.info('[dsh-connect-loomy] client slots registered')
   } catch (error) {
     console.error('[dsh-connect-loomy] client apply failed', error)
   }

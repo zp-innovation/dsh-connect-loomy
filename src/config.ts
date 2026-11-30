@@ -1,33 +1,44 @@
 import z from '@deepseek-ai/schemastery'
-import type { LoomyAccount } from './types.ts'
+import type { LoomyAccount, LoomyConfigShape } from './types.ts'
 
 const accountSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  session: z.string(),
-  phone: z.string().optional(),
-  userid: z.string().optional(),
-  active: z.boolean().optional(),
-  disabled: z.boolean().optional(),
-  createdAt: z.number().optional(),
+  id: z.string().required(),
+  label: z.string().required(),
+  session: z.string().required(),
+  phone: z.string(),
+  userid: z.string(),
+  active: z.boolean(),
+  disabled: z.boolean(),
+  dailyQuota: z.number(),
+  dailyCycleDate: z.string(),
+  createdAt: z.number(),
 })
 
 export const Config = z.object({
-  enabled: z.boolean().default(true),
-  accounts: z.array(accountSchema).default([]),
-  activeAccountId: z.string().optional(),
-  showCreditsInMainUi: z.boolean().default(false),
-  autoCheckin: z.boolean().default(false),
-  trustedHosts: z.array(z.string()).default([]),
-  lastCatalog: z.array(z.any()).default([]),
-  enabledModelIds: z.array(z.string()).default([]),
+  enabled: z.boolean().default(true).volatile(),
+  accounts: z.array(accountSchema).default([]).volatile(),
+  activeAccountId: z.string().default('').volatile(),
+  showCreditsInMainUi: z.boolean().default(false).volatile(),
+  autoCheckin: z.boolean().default(false).volatile(),
+  trustedHosts: z.array(z.string()).default([]).volatile(),
+  lastCatalog: z.array(z.any()).default([]).volatile(),
+  enabledModelIds: z.array(z.string()).default([]).volatile(),
 })
 
-export type LoomyConfig = z.infer<typeof Config>
+export type LoomyConfig = LoomyConfigShape
 
 export function settingsNamespaceOf(ctx: unknown): string {
-  const id = (ctx as { fiber?: { entry?: { options?: { id?: unknown } } } })?.fiber?.entry?.options?.id
-  return typeof id === 'string' && id ? id : 'dsh-connect-loomy'
+  const c = ctx as {
+    fiber?: { entry?: { options?: { id?: unknown } } }
+    settings?: { describe?: () => Array<{ ns?: unknown }> }
+  }
+  const id = c?.fiber?.entry?.options?.id
+  if (typeof id === 'string' && id) return id
+  try {
+    const row = c?.settings?.describe?.()?.find?.((r) => String(r?.ns ?? '').includes('loomy'))
+    if (typeof row?.ns === 'string' && row.ns) return row.ns
+  } catch {}
+  return 'dsh-connect-loomy'
 }
 
 export function publicAccount(account: LoomyAccount): LoomyAccount {

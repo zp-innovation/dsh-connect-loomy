@@ -1,5 +1,17 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { LlmAdapter } from '@deepseek-ai/dsh-llm'
+import {
+  LlmAdapter,
+  ReasoningEffortId,
+  ToolCallId,
+  type GenerateOptions,
+  type LlmModelInfo,
+  type LlmProviderInfo,
+  type LlmResolvedModelInfo,
+  type ModelModality,
+  type RequestMessage,
+  type StreamChunk,
+  type TokenUsage,
+} from '@deepseek-ai/dsh-llm'
 import { LOOMY_PROVIDER, LOOMY_PROVIDER_NAME } from './constants.ts'
 import { chatFetch, credentialOf, readUsage } from './protocol.ts'
 import { discoveryModels } from './catalog.ts'
@@ -12,35 +24,155 @@ const API_URL = 'https://loomyad.xunfei.cn/api/v1/chat/completions'
 function activeAccount(cfg: any): LoomyAccount | undefined {
   const accounts = readAccounts(cfg)
   const selected = accounts.find((a) => a.id === cfg.activeAccountId && !a.disabled)
-  return selected ?? accounts.find((a) => a.active && !a.disabled)
+  return selected ?? accounts.find((a) => a.active && !a.disabled) ?? accounts.find((a) => !a.disabled)
+}
+
+export function toDshModelInfo(m: any): LlmModelInfo {
+  const id = String(m?.id ?? '')
+  const modalities: ModelModality[] = m?.capabilities?.input?.image ? ['text', 'image'] : ['text']
+  return {
+    provider: LOOMY_PROVIDER,
+    id,
+    name: String(m?.name || id),
+    inputModalities: modalities,
+  }
+}
+
+export function toDshResolvedModelInfo(m: any): LlmResolvedModelInfo {
+  const base = toDshModelInfo(m)
+  const contextWindow = Number(m?.limit?.context ?? m?.contextWindow ?? 0)
+  const outputLimit = Number(m?.limit?.output ?? m?.maxTokens ?? 0)
+  const effortKeys = Object.keys(m?.variants ?? {})
+  return {
+    ...base,
+    ...(Number.isFinite(contextWindow) && contextWindow > 0 ? { context: { contextWindow } } : {}),
+    ...(Number.isFinite(outputLimit) && outputLimit > 0 ? { defaultMaxTokens: outputLimit } : {}),
+    ...(effortKeys.length > 0
+      ? {
+          reasoning: {
+            efforts: effortKeys.map((id) => ({ id: ReasoningEffortId(id), name: id })),
+          },
+        }
+      : {}),
+  }
+}
+
+function blocksToText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  const parts: string[] = []
+  for (const block of content as any[]) {
+    if (!block || typeof block !== 'object') continue
+    if (block.type === 'text' && typeof block.text === 'string') {
+      parts.push(block.text)
+    } else if (block.type === 'image' && block.attachment) {
+      parts.push(`[image: ${block.attachment.name || block.attachment.id || 'attachment'}]`)
+    } else if (block.type === 'file' && block.attachment) {
+      parts.push(`[file: ${block.attachment.name || block.attachment.id || 'attachment'}]`)
+    }
+  }
+  return parts.join('\n')
+}
+
+export function toOpenAiMessages(options: Pick<GenerateOptions, 'messages' | 'system'>): any[] {
+  const out: any[] = []
+  if (typeof options.system === 'string' && options.system.length > 0) {
+    out.push({ role: 'system', content: options.system })
+  }
+  for (const msg of (options.messages ?? []) as RequestMessage[]) {
+    if (!msg || typeof msg !== 'object') continue
+    if (msg.role === 'system' || msg.role === 'user') {
+      const content = blocksToText(msg.content)
+      if (msg.role === 'system' && content.length === 0) continue
+      out.push({ role: msg.role, content })
+      continue
+    }
+    if (msg.role === 'developer') {
+      const content = blocksToText(msg.content)
+      if (content.length > 0) out.push({ role: 'system', content })
+      continue
+    }
+    if (msg.role === 'assistant') {
+      const blocks = Array.isArray(msg.content) ? msg.content : []
+      const textParts: string[] = []
+      const toolCalls: any[] = []
+      for (const b of blocks as any[]) {
+        if (b?.type === 'text' && typeof b.text === 'string') textParts.push(b.text)
+        else if (b?.type === 'tool-call') {
+          toolCalls.push({
+            id: String(b.id),
+            type: 'function',
+            function: {
+              name: String(b.name || ''),
+              arguments: typeof b.arguments === 'string' ? b.arguments : JSON.stringify(b.arguments ?? {}),
+            },
+          })
+        }
+      }
+      const entry: any = { role: 'assistant', content: textParts.join('') || (toolCalls.length ? null : '') }
+      if (toolCalls.length) entry.tool_calls = toolCalls
+      out.push(entry)
+      continue
+    }
+    if (msg.role === 'tool') {
+      const toolCallId = (msg as any).toolCallId ?? (msg as any).source?.callId
+      out.push({
+        role: 'tool',
+        ...(toolCallId ? { tool_call_id: String(toolCallId) } : {}),
+        content: blocksToText(msg.content),
+      })
+    }
+  }
+  return out
+}
+
+function mapTokenUsage(raw: any): TokenUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const promptTotal = Number(raw.prompt_tokens ?? raw.inputTokens ?? 0)
+  const cacheRead = Number(raw.prompt_tokens_details?.cached_tokens ?? raw.cacheReadTokens ?? 0)
+  const outputTokens = Number(raw.completion_tokens ?? raw.outputTokens ?? 0)
+  const reasoningTokens = Number(raw.completion_tokens_details?.reasoning_tokens ?? raw.reasoningTokens ?? 0)
+  const inputTokens = Math.max(0, promptTotal - (Number.isFinite(cacheRead) ? cacheRead : 0))
+  const totalRaw = Number(raw.total_tokens ?? raw.totalTokens ?? promptTotal + outputTokens)
+  const usage: TokenUsage = {
+    inputTokens: Number.isFinite(inputTokens) ? inputTokens : 0,
+    outputTokens: Number.isFinite(outputTokens) ? outputTokens : 0,
+    ...(Number.isFinite(totalRaw) && totalRaw > 0 ? { totalTokens: totalRaw } : {}),
+    ...(Number.isFinite(cacheRead) && cacheRead > 0 ? { cacheReadTokens: cacheRead } : {}),
+    ...(Number.isFinite(reasoningTokens) && reasoningTokens > 0 ? { reasoningTokens } : {}),
+  }
+  return usage
 }
 
 export class LoomyAdapter extends LlmAdapter {
   constructor(private ctx: Context) { super() }
 
-  providerInfo(provider: string): any {
+  providerInfo(provider: string): LlmProviderInfo {
     if (provider !== LOOMY_PROVIDER) throw new Error('unknown provider: ' + provider)
     return { id: LOOMY_PROVIDER, name: LOOMY_PROVIDER_NAME }
   }
 
-  async listModels(_provider: string): Promise<any[]> {
+  async listModels(_provider: string): Promise<readonly LlmModelInfo[]> {
     const cfg = await readConfig(this.ctx)
     const account = activeAccount(cfg)
     const map = await discoveryModels(account?.session)
-    if (cfg?.enabledModelIds?.length) {
-      const enabled = new Set(cfg.enabledModelIds)
-      return Object.values(map).filter((m: any) => enabled.has(m.id))
-    }
-    return Object.values(map)
+    const all = Object.values(map)
+    const filtered = cfg?.enabledModelIds?.length
+      ? all.filter((m: any) => cfg.enabledModelIds!.includes(m.id))
+      : all
+    return filtered.map(toDshModelInfo)
   }
 
-  async resolveModel(provider: string, model: string): Promise<any> {
-    const found = (await this.listModels(provider)).find((m: any) => m.id === model)
-    if (found) return found
-    return { provider, id: model, name: model }
+  async resolveModel(_provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    const cfg = await readConfig(this.ctx)
+    const account = activeAccount(cfg)
+    const map = await discoveryModels(account?.session)
+    const found = map[model] ?? Object.values(map).find((m: any) => m.id === model)
+    if (found) return toDshResolvedModelInfo(found)
+    return { provider: LOOMY_PROVIDER, id: model, name: model, inputModalities: ['text'] }
   }
 
-  async *stream(options: any): AsyncGenerator<any> {
+  async *stream(options: GenerateOptions): AsyncGenerator<StreamChunk> {
     const cfg = await readConfig(this.ctx)
     if (cfg.enabled === false) throw new Error('Loomy provider is disabled')
     const account = activeAccount(cfg)
@@ -49,18 +181,32 @@ export class LoomyAdapter extends LlmAdapter {
     const usage = await readUsage(credential).catch(() => undefined)
     const body: any = {
       model: options.model,
-      messages: options.messages || [],
+      messages: toOpenAiMessages(options),
       stream: true,
     }
-    if (options.system) body.messages = [{ role: 'system', content: options.system }, ...body.messages]
-    if (options.tools?.length) body.tools = options.tools
+    if (options.tools?.length) {
+      body.tools = options.tools.map((t) => ({
+        type: 'function',
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        },
+      }))
+    }
     if (typeof options.temperature === 'number') body.temperature = options.temperature
     if (typeof options.maxTokens === 'number') body.max_tokens = options.maxTokens
     if (Array.isArray(options.stop) && options.stop.length) body.stop = options.stop
     if (options.reasoningEffort) body.reasoning = { effort: options.reasoningEffort }
+
     const response = await chatFetch({
       input: API_URL,
-      init: { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: options.signal },
+      init: {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: options.signal,
+      },
       credential,
       session: credential.session,
       usageValue: usage,
@@ -69,21 +215,52 @@ export class LoomyAdapter extends LlmAdapter {
       const text = await response.text().catch(() => '')
       throw Object.assign(new Error(text || 'Loomy upstream error ' + response.status), { status: response.status })
     }
+
     const contentType = response.headers.get('content-type') || ''
     if (!contentType.includes('text/event-stream')) {
       const data = await response.json().catch(() => ({}) as any)
-      const text = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text
-      if (text) yield { type: 'text-delta', index: 0, text: String(text) }
-      const usageValue = data?.usage
-      if (usageValue) yield { type: 'usage', usage: usageValue }
-      yield { type: 'finish', reason: 'stop' }
+      const choice = data?.choices?.[0]
+      const msg = choice?.message
+      let nextIdx = 0
+      const reasoning = msg?.reasoning_content ?? msg?.reasoning
+      if (reasoning) yield { type: 'reasoning-delta', index: nextIdx++, text: String(reasoning) }
+      const text = msg?.content ?? choice?.text
+      if (text) yield { type: 'text-delta', index: nextIdx++, text: String(text) }
+      let hasToolCalls = false
+      if (Array.isArray(msg?.tool_calls)) {
+        for (const tc of msg.tool_calls) {
+          hasToolCalls = true
+          const idx = nextIdx++
+          yield {
+            type: 'tool-call-delta',
+            index: idx,
+            id: ToolCallId(String(tc?.id || `call_${idx}`)),
+            name: tc?.function?.name ? String(tc.function.name) : undefined,
+            argumentsDelta: typeof tc?.function?.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc?.function?.arguments ?? {}),
+          }
+        }
+      }
+      const mappedUsage = mapTokenUsage(data?.usage)
+      if (mappedUsage) yield { type: 'usage', usage: mappedUsage }
+      const finishReason = choice?.finish_reason === 'length'
+        ? { kind: 'max-tokens' as const }
+        : hasToolCalls || choice?.finish_reason === 'tool_calls'
+          ? { kind: 'tool-calls' as const }
+          : { kind: 'stop' as const }
+      yield { type: 'finish', reason: finishReason }
       return
     }
+
     const reader = response.body?.getReader()
     if (!reader) throw new Error('upstream returned no stream body')
     const decoder = new TextDecoder()
     let buffer = ''
-    let index = 0
+    let nextIdx = 0
+    let reasoningIdx: number | undefined
+    let textIdx: number | undefined
+    const toolIndices = new Map<number, { blockIndex: number; id: string }>()
+    let upstreamFinishReason: string | undefined
+
     while (true) {
       const { value, done } = await reader.read()
       if (done) break
@@ -97,19 +274,48 @@ export class LoomyAdapter extends LlmAdapter {
           if (!payload || payload === '[DONE]') continue
           let json: any
           try { json = JSON.parse(payload) } catch { continue }
-          const delta = json?.choices?.[0]?.delta || {}
+          const choice = json?.choices?.[0]
+          if (choice?.finish_reason) upstreamFinishReason = String(choice.finish_reason)
+          const delta = choice?.delta || {}
           if (delta.reasoning_content || delta.reasoning) {
-            yield { type: 'reasoning-delta', index: 0, text: String(delta.reasoning_content || delta.reasoning) }
+            if (reasoningIdx === undefined) reasoningIdx = nextIdx++
+            yield { type: 'reasoning-delta', index: reasoningIdx, text: String(delta.reasoning_content || delta.reasoning) }
           }
           if (delta.content) {
-            yield { type: 'text-delta', index: 0, text: String(delta.content) }
+            if (textIdx === undefined) textIdx = nextIdx++
+            yield { type: 'text-delta', index: textIdx, text: String(delta.content) }
           }
-          if (json?.usage) yield { type: 'usage', usage: json.usage }
+          if (Array.isArray(delta.tool_calls)) {
+            for (const tc of delta.tool_calls) {
+              const rawIdx = typeof tc?.index === 'number' ? tc.index : 0
+              let slot = toolIndices.get(rawIdx)
+              if (!slot) {
+                slot = { blockIndex: nextIdx++, id: String(tc?.id || `call_${rawIdx}`) }
+                toolIndices.set(rawIdx, slot)
+              } else if (tc?.id) {
+                slot.id = String(tc.id)
+              }
+              yield {
+                type: 'tool-call-delta',
+                index: slot.blockIndex,
+                id: ToolCallId(slot.id),
+                ...(tc?.function?.name ? { name: String(tc.function.name) } : {}),
+                argumentsDelta: typeof tc?.function?.arguments === 'string' ? tc.function.arguments : '',
+              }
+            }
+          }
+          const mappedUsage = mapTokenUsage(json?.usage)
+          if (mappedUsage) yield { type: 'usage', usage: mappedUsage }
         }
       }
     }
-    void index
-    yield { type: 'finish', reason: 'stop' }
+
+    const reason = upstreamFinishReason === 'length'
+      ? { kind: 'max-tokens' as const }
+      : toolIndices.size > 0 || upstreamFinishReason === 'tool_calls'
+        ? { kind: 'tool-calls' as const }
+        : { kind: 'stop' as const }
+    yield { type: 'finish', reason }
   }
 }
 

@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-llm'
+import type { LlmDiscoveredModel, ModelModality } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { Config, settingsNamespaceOf as implSettingsNamespaceOf } from './config.ts'
 import { LOOMY_PLUGIN_NAME, LOOMY_PROVIDER, LOOMY_PROVIDER_NAME } from './constants.ts'
@@ -7,6 +7,8 @@ import { createLoomyAdapter } from './adapter.ts'
 import { registerRoutes } from './routes.ts'
 import { refreshModels } from './catalog.ts'
 import { log } from './logger.ts'
+import { readConfig } from './store.ts'
+import { readAccounts } from './accounts.ts'
 
 export const name = LOOMY_PLUGIN_NAME
 export const inject = ['llm', 'settings']
@@ -26,9 +28,23 @@ export function apply(ctx: Context, config: any): void {
     settingsPath: [],
     declared: false,
   }])
-  const discoveryHandle = ctx.llm.registerModelDiscovery(settingsNs, async () => {
-    const models = await refreshModels()
-    return Object.values(models)
+  const discoveryHandle = ctx.llm.registerModelDiscovery(settingsNs, async (request) => {
+    if (request?.provider && request.provider !== LOOMY_PROVIDER) return []
+    const cfg = await readConfig(ctx)
+    const active = readAccounts(cfg).find((a) => a.id === cfg.activeAccountId) ?? readAccounts(cfg)[0]
+    const models = await refreshModels(active?.session)
+    return Object.values(models).map((m: any): LlmDiscoveredModel => {
+      const modalities: ModelModality[] = m?.capabilities?.input?.image ? ['text', 'image'] : ['text']
+      const contextWindow = Number(m?.limit?.context ?? 0)
+      const maxTokens = Number(m?.limit?.output ?? 0)
+      return {
+        id: String(m?.id ?? ''),
+        name: String(m?.name || m?.id || ''),
+        ...(contextWindow > 0 ? { contextWindow } : {}),
+        ...(maxTokens > 0 ? { maxTokens } : {}),
+        inputModalities: modalities,
+      }
+    })
   })
 
   registerRoutes(ctx)

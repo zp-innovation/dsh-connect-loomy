@@ -1,40 +1,90 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { settingsNamespaceOf } from './config.ts'
 import type { LoomyConfigShape } from './types.ts'
 
-const KEY = 'dsh-connect-loomy'
-
 export interface SettingsLike {
+  describe?(): Array<{ ns?: string; value?: unknown; revision?: unknown }>
+  update?(ns: string, patch: Record<string, unknown>, expectedRevision?: unknown): Promise<void> | void
+  mutate?(ns: string, opsOrUpdater: unknown, expectedRevision?: unknown): Promise<void> | void
   get?(key: string): Promise<unknown> | unknown
   set?(key: string, value: unknown): Promise<void> | void
-  mutate?(key: string, updater: (value: any) => any): Promise<void> | void
   [key: string]: unknown
 }
 
+const memoryByCtx = new WeakMap<object, LoomyConfigShape>()
+
 export function settingsOf(ctx: Context): SettingsLike | undefined {
-  const settings = (ctx as any).settings
+  const settings = (ctx as any)?.settings
   return settings && typeof settings === 'object' ? settings as SettingsLike : undefined
 }
 
-export async function readConfig(ctx: Context): Promise<LoomyConfigShape> {
-  const settings = settingsOf(ctx)
-  if (!settings) return {}
-  try {
-    const value = typeof settings.get === 'function' ? await settings.get(KEY) : undefined
-    return value && typeof value === 'object' ? value as LoomyConfigShape : {}
-  } catch {
-    return {}
-  }
+function fromContextConfig(ctx: Context): LoomyConfigShape | undefined {
+  const raw = (ctx as any)?.config ?? (ctx as any)?.fiber?.entry?.options?.config
+  return raw && typeof raw === 'object' ? raw as LoomyConfigShape : undefined
 }
 
-export async function writeConfig(ctx: Context, patch: Partial<LoomyConfigShape> | ((old: LoomyConfigShape) => LoomyConfigShape)): Promise<void> {
+function cleanPatch(input: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(input)) {
+    if (v === undefined) out[k] = ''
+    else out[k] = v
+  }
+  return out
+}
+
+export async function readConfig(ctx: Context): Promise<LoomyConfigShape> {
+  const ns = settingsNamespaceOf(ctx)
   const settings = settingsOf(ctx)
-  if (!settings) throw new Error('DSH settings 服务不可用')
-  if (typeof patch === 'function' && typeof settings.mutate === 'function') {
-    await settings.mutate(KEY, (old: any) => patch((old && typeof old === 'object' ? old : {}) as LoomyConfigShape))
+  if (settings && typeof settings.describe === 'function') {
+    try {
+      const row = settings.describe().find((item) => item?.ns === ns)
+      if (row?.value && typeof row.value === 'object') return row.value as LoomyConfigShape
+    } catch {}
+  }
+  if (settings && typeof settings.get === 'function') {
+    try {
+      const value = await settings.get(ns)
+      if (value && typeof value === 'object') return value as LoomyConfigShape
+    } catch {}
+  }
+  return memoryByCtx.get(ctx as object) ?? fromContextConfig(ctx) ?? {}
+}
+
+export async function writeConfig(
+  ctx: Context,
+  patch: Partial<LoomyConfigShape> | ((old: LoomyConfigShape) => LoomyConfigShape),
+): Promise<void> {
+  const ns = settingsNamespaceOf(ctx)
+  const settings = settingsOf(ctx)
+  const old = await readConfig(ctx)
+  const nextObj = typeof patch === 'function' ? patch(old) : { ...old, ...patch }
+  const patchObj = typeof patch === 'function' ? nextObj : patch
+
+  if (settings && typeof settings.update === 'function') {
+    const safePatch: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(patchObj)) {
+      if (value === undefined) {
+        if (key === 'activeAccountId') safePatch[key] = ''
+      } else {
+        safePatch[key] = value
+      }
+    }
+    await settings.update(ns, safePatch)
+    memoryByCtx.set(ctx as object, nextObj)
     return
   }
-  const old = await readConfig(ctx)
-  const next = typeof patch === 'function' ? patch(old) : { ...old, ...patch }
-  if (typeof settings.set === 'function') await settings.set(KEY, next)
-  else throw new Error('DSH settings 服务不支持写入')
+
+  if (settings && typeof patch === 'function' && typeof settings.mutate === 'function') {
+    await settings.mutate(ns, (cur: any) => patch((cur && typeof cur === 'object' ? cur : {}) as LoomyConfigShape))
+    memoryByCtx.set(ctx as object, nextObj)
+    return
+  }
+
+  if (settings && typeof settings.set === 'function') {
+    await settings.set(ns, cleanPatch(nextObj as Record<string, unknown>))
+    memoryByCtx.set(ctx as object, nextObj)
+    return
+  }
+
+  throw new Error('DSH settings 服务不支持写入')
 }

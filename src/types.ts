@@ -43,4 +43,6 @@ export interface LoomyConfigShape {
   showCreditsInMainUi?: boolean
   autoCheckin?: boolean
   trustedHosts?: string[]
+  lastCatalog?: any[]
+  enabledModelIds?: string[]
 }
