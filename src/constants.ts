@@ -1,0 +1,12 @@
+export const LOOMY_PLUGIN_NAME = 'dsh-connect-loomy'
+export const LOOMY_PROVIDER = 'loomy'
+export const LOOMY_PROVIDER_NAME = 'Loomy · 讯飞聚合'
+export const LOOMY_SETTINGS_SECTION_ID = 'dsh-connect-loomy:settings'
+export const LOOMY_SETTINGS_SECTION_ORDER = 35
+export const LOOMY_LOCALE_NAMESPACE = 'settings.loomy'
+export const LOOMY_ROUTE_PREFIX = '/plugins/dsh-connect-loomy'
+export const LOOMY_CATALOG_TTL_MS = 10 * 60_000
+export const LOOMY_USAGE_TTL_MS = 60_000
+export const LOOMY_USAGE_FAIL_TTL_MS = 5_000
+export const LOOMY_MAX_CONCURRENCY = 4
+export const LOOMY_CREDITS_KEY = 'loomy-credits'

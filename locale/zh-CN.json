@@ -1,0 +1,12 @@
+{
+  "settings.loomy": {
+    "nav.panel": "Loomy",
+    "title": "Loomy · 讯飞聚合",
+    "desc": "导入 Loomy 会话或短信登录，在 DSH 中使用讯飞聚合模型、积分与签到。",
+    "accounts": "账号池", "models": "模型目录", "credits": "积分", "logs": "日志",
+    "refresh": "刷新", "import": "导入会话", "desktop": "读取桌面登录态", "send": "发送验证码",
+    "login": "登录并添加", "select": "选用", "remove": "移除", "checkin": "签到",
+    "session": "会话 session", "phone": "手机号", "code": "验证码", "msgid": "msgid",
+    "loading": "加载中…", "noAccounts": "暂无账号", "saved": "已保存"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "settings.loomy": {
+    "nav.panel": "Loomy",
+    "title": "Loomy · iFlytek Aggregation",
+    "desc": "Import a Loomy session or sign in by SMS to use iFlytek aggregate models, credits and check-in in agent platform.",
+    "accounts": "Accounts", "models": "Models", "credits": "Credits", "logs": "Logs",
+    "refresh": "Refresh", "import": "Import session", "desktop": "Read desktop sign-in", "send": "Send code",
+    "login": "Sign in & add", "select": "Use", "remove": "Remove", "checkin": "Check in",
+    "session": "Session", "phone": "Phone", "code": "Code", "msgid": "msgid",
+    "loading": "Loading…", "noAccounts": "No accounts", "saved": "Saved"
+  }
+}

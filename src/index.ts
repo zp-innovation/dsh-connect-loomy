@@ -1,0 +1,62 @@
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-host-webserver'
+import { Config, settingsNamespaceOf as implSettingsNamespaceOf } from './config.ts'
+import { LOOMY_PLUGIN_NAME, LOOMY_PROVIDER, LOOMY_PROVIDER_NAME } from './constants.ts'
+import { createLoomyAdapter } from './adapter.ts'
+import { registerRoutes } from './routes.ts'
+import { refreshModels } from './catalog.ts'
+import { log } from './logger.ts'
+
+export const name = LOOMY_PLUGIN_NAME
+export const inject = ['llm', 'settings']
+export { Config }
+export function settingsNamespaceOf(ctx: unknown): string { return implSettingsNamespaceOf(ctx) }
+
+export function apply(ctx: Context, config: any): void {
+  log('apply', { version: '1.0.0', enabled: config?.enabled !== false })
+  const adapter = createLoomyAdapter(ctx)
+  const settingsNs = implSettingsNamespaceOf(ctx)
+
+  const adapterHandle = ctx.llm.registerAdapter([LOOMY_PROVIDER], adapter)
+  const providerHandle = ctx.llm.registerConfigurableProviders([{
+    provider: LOOMY_PROVIDER,
+    displayName: LOOMY_PROVIDER_NAME,
+    settingsNs,
+    settingsPath: [],
+    declared: false,
+  }])
+  const discoveryHandle = ctx.llm.registerModelDiscovery(settingsNs, async () => {
+    const models = await refreshModels()
+    return Object.values(models)
+  })
+
+  registerRoutes(ctx)
+
+  const refresh = () => {
+    refreshModels(undefined, true).catch((error: any) => log('catalog refresh failed', error?.message ?? error))
+  }
+  refresh()
+  const timer = setInterval(refresh, 10 * 60_000)
+  timer.unref?.()
+
+  ctx.on('loader/volatile-update', (event: any) => {
+    const path = event?.path ?? event?.key ?? ''
+    if (typeof path === 'string' && (path.includes('account') || path.includes('enabled') || path.includes('model'))) refresh()
+  })
+
+  ctx.effect(() => () => {
+    clearInterval(timer)
+    adapterHandle?.dispose?.()
+    providerHandle?.dispose?.()
+    discoveryHandle?.dispose?.()
+    log('disposed')
+  })
+}
+
+export { LOOMY_PLUGIN_NAME, LOOMY_PROVIDER, LOOMY_PROVIDER_NAME }
+export { createLoomyAdapter } from './adapter.ts'
+export { registerRoutes } from './routes.ts'
+export { readConfig, writeConfig } from './store.ts'
+export { accountFromSession, readAccounts, upsertAccount, removeAccount, selectAccount } from './accounts.ts'
+export * from './types.ts'
