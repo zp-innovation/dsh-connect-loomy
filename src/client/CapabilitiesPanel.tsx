@@ -6,13 +6,12 @@ export function CapabilitiesPanel(props: {
   apiFetch: <T = any>(path: string, init?: RequestInit) => Promise<T>
   onUpdate: (snap: LoomySnapshot) => void
   onSidebarPanelChanged?: (enabled: boolean) => void
+  onNotify?: (kind: 'ok' | 'error', text: string) => void
 }) {
-  const { snapshot, apiFetch, onUpdate, onSidebarPanelChanged } = props
+  const { snapshot, apiFetch, onUpdate, onSidebarPanelChanged, onNotify } = props
   const [draft, setDraft] = useState<LoomyCapabilities>(snapshot.capabilities)
   const [busy, setBusy] = useState(false)
   const [sidebarBusy, setSidebarBusy] = useState(false)
-  const [err, setErr] = useState<string | undefined>()
-  const [notice, setNotice] = useState<string | undefined>()
 
   useEffect(() => {
     setDraft(snapshot.capabilities)
@@ -21,8 +20,6 @@ export function CapabilitiesPanel(props: {
   const saveSidebar = async (enabled: boolean) => {
     const prev = draft.sidebarPanelEnabled
     setSidebarBusy(true)
-    setErr(undefined)
-    setNotice(undefined)
     setDraft((d) => ({ ...d, sidebarPanelEnabled: enabled }))
     try {
       const snap = await apiFetch<LoomySnapshot>('/capabilities/save', {
@@ -31,10 +28,10 @@ export function CapabilitiesPanel(props: {
       })
       onUpdate(snap)
       onSidebarPanelChanged?.(snap.capabilities.sidebarPanelEnabled)
-      setNotice('侧边栏入口设置已更新')
+      onNotify?.('ok', '侧边栏入口设置已更新')
     } catch (e: any) {
       setDraft((d) => ({ ...d, sidebarPanelEnabled: prev }))
-      setErr(e?.message || String(e))
+      onNotify?.('error', e?.message || String(e))
     } finally {
       setSidebarBusy(false)
     }
@@ -42,8 +39,6 @@ export function CapabilitiesPanel(props: {
 
   const save = async () => {
     setBusy(true)
-    setErr(undefined)
-    setNotice(undefined)
     try {
       const snap = await apiFetch<LoomySnapshot>('/capabilities/save', {
         method: 'POST',
@@ -51,9 +46,9 @@ export function CapabilitiesPanel(props: {
       })
       onUpdate(snap)
       onSidebarPanelChanged?.(snap.capabilities.sidebarPanelEnabled)
-      setNotice('界面与能力设置已保存')
+      onNotify?.('ok', '界面与能力设置已保存')
     } catch (e: any) {
-      setErr(e?.message || String(e))
+      onNotify?.('error', e?.message || String(e))
     } finally {
       setBusy(false)
     }
@@ -61,8 +56,6 @@ export function CapabilitiesPanel(props: {
 
   return (
     <div className="dsm-loomy-panel-stack">
-      {err ? <p className="dsm-loomy-error" role="alert">{err}</p> : null}
-      {notice ? <p className="dsm-loomy-ok-banner">{notice}</p> : null}
 
       <section className="dsm-loomy-prefs dsm-loomy-pref-group">
         <h4 className="dsm-loomy-section-title">界面显示与积分胶囊</h4>

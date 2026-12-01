@@ -81,8 +81,9 @@ export function ModelsPanel(props: {
   snapshot: LoomySnapshot
   apiFetch: <T = any>(path: string, init?: RequestInit) => Promise<T>
   onUpdate: (snap: LoomySnapshot) => void
+  onNotify?: (kind: 'ok' | 'error', text: string) => void
 }) {
-  const { snapshot, apiFetch, onUpdate } = props
+  const { snapshot, apiFetch, onUpdate, onNotify } = props
   const defaultImgIds = snapshot.capabilities.imageModelIds.length > 0
     ? snapshot.capabilities.imageModelIds
     : snapshot.models.filter((m) => m.vision).map((m) => m.id)
@@ -95,8 +96,6 @@ export function ModelsPanel(props: {
   const [contextOverrides, setContextOverrides] = useState<Record<string, number>>(snapshot.capabilities.contextOverrides)
   const [probes, setProbes] = useState<Record<string, LoomyModelProbeResult>>(snapshot.probes)
   const [busy, setBusy] = useState<string | undefined>()
-  const [err, setErr] = useState<string | undefined>()
-  const [notice, setNotice] = useState<string | undefined>()
   const dragIdRef = useRef<string | null>(null)
   const [dragId, setDragId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<{ id: string; pos: 'before' | 'after' } | null>(null)
@@ -135,11 +134,16 @@ export function ModelsPanel(props: {
   const toggleIn = (arr: string[], id: string, checked: boolean) =>
     checked ? (arr.includes(id) ? arr : [...arr, id]) : arr.filter((x) => x !== id)
 
-  const runAction = async (key: string, fn: () => Promise<void>) => {
+  const runAction = async (key: string, fn: () => Promise<string | void>) => {
     setBusy(key)
-    setErr(undefined)
-    setNotice(undefined)
-    try { await fn() } catch (e: any) { setErr(e?.message || String(e)) } finally { setBusy(undefined) }
+    try {
+      const msg = await fn()
+      if (msg) onNotify?.('ok', msg)
+    } catch (e: any) {
+      onNotify?.('error', e?.message || String(e))
+    } finally {
+      setBusy(undefined)
+    }
   }
 
   const persistOrder = async (nextOrder: string[]) => {
@@ -156,7 +160,7 @@ export function ModelsPanel(props: {
         }),
       })
       onUpdate(snap)
-      setNotice('模型排序已保存并同步至 DSH')
+      return '模型排序已保存并同步至 DSH'
     })
   }
 
@@ -168,8 +172,6 @@ export function ModelsPanel(props: {
 
   return (
     <section className="dsm-loomy-models" aria-label="模型">
-      {err ? <p className="dsm-loomy-error" role="alert">{err}</p> : null}
-      {notice ? <p className="dsm-loomy-ok-banner">{notice}</p> : null}
 
       <div className="dsm-loomy-models-head">
         <div className="dsm-loomy-models-title-wrap">
@@ -445,6 +447,7 @@ export function ModelsPanel(props: {
                 }),
               })
               onUpdate(snap)
+              return '模型配置已保存并同步至 DSH'
             })}
           >
             保存模型配置

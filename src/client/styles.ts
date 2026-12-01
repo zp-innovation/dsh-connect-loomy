@@ -197,4 +197,14 @@ export const LOOMY_CARD_CSS = `
 .dsm-loomy-exp-queue-time-warn{color:var(--dsw-alias-state-warn-primary,#f59e0b)}
 .dsm-loomy-exp-queue-amount{font-variant-numeric:tabular-nums;font-weight:700;color:var(--dsw-alias-label-primary,#e6e6e6)}
 
+
+.dsm-loomy-toast-host{position:fixed;top:16px;right:20px;z-index:2147483000;display:flex;flex-direction:column;align-items:flex-end;gap:8px;pointer-events:none;max-width:min(420px,calc(100vw - 32px))}
+.dsm-loomy-toast{pointer-events:auto;display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:10px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.26));background:var(--dsw-alias-bg-layer-2,#1f232b);color:var(--dsw-alias-label-primary,#f3f4f6);font-size:12px;line-height:18px;font-weight:500;box-shadow:0 12px 32px rgba(0,0,0,.32);animation:dsm-loomy-toast-in .16s ease-out}
+.dsm-loomy-toast-ok{border-color:rgba(34,160,107,.45);background:linear-gradient(0deg,rgba(34,160,107,.14),rgba(34,160,107,.14)),var(--dsw-alias-bg-layer-2,#1f232b);color:var(--dsw-alias-state-success-primary,#22c55e)}
+.dsm-loomy-toast-error{border-color:rgba(217,45,32,.48);background:linear-gradient(0deg,rgba(217,45,32,.14),rgba(217,45,32,.14)),var(--dsw-alias-bg-layer-2,#1f232b);color:var(--dsw-alias-state-error-primary,#f87171)}
+.dsm-loomy-toast-icon{flex:none;font-weight:700;font-size:13px}
+.dsm-loomy-toast-text{flex:1;min-width:0;word-break:break-word}
+.dsm-loomy-toast-close{flex:none;width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border:none;border-radius:5px;background:transparent;color:inherit;opacity:.7;cursor:pointer;font-size:14px;line-height:1;padding:0}
+.dsm-loomy-toast-close:hover{opacity:1;background:rgba(127,127,127,.16)}
+@keyframes dsm-loomy-toast-in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
 `;

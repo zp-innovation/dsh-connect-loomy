@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { LoomySnapshot } from '../types.ts'
 import { LOOMY_CARD_CSS } from './styles.ts'
 import { PluginIcon } from './PluginIcon.tsx'
@@ -119,6 +120,9 @@ export function LoomyCard(props: {
   const [snapshot, setSnapshot] = useState<LoomySnapshot | undefined>(() => readCachedSnapshot())
   const [loadErr, setLoadErr] = useState<string | undefined>()
   const [toggling, setToggling] = useState(false)
+  const [toast, setToast] = useState<{ id: number; kind: 'ok' | 'error'; text: string } | null>(null)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const toastSeqRef = useRef(0)
   const mounted = useRef(true)
   const painted = useRef(snapshot !== undefined)
   const snapshotRef = useRef<LoomySnapshot | undefined>(snapshot)
@@ -141,6 +145,7 @@ export function LoomyCard(props: {
     return () => {
       mounted.current = false
       detailAbortRef.current?.abort()
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
     }
   }, [])
 
@@ -161,6 +166,24 @@ export function LoomyCard(props: {
       broadcastSnapshot(merged)
     }
   }, [props.onSidebarPanelChanged])
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current)
+      toastTimerRef.current = null
+    }
+    setToast(null)
+  }, [])
+
+  const notify = useCallback((kind: 'ok' | 'error', text: string) => {
+    if (!mounted.current || !text) return
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    const id = ++toastSeqRef.current
+    setToast({ id, kind, text })
+    toastTimerRef.current = setTimeout(() => {
+      if (mounted.current) setToast((cur) => (cur?.id === id ? null : cur))
+    }, kind === 'error' ? 5500 : 3000)
+  }, [])
 
   const applyMutationSnapshot = useCallback((snap: LoomySnapshot) => {
     syncSnapshot(snap, { fromMutation: true, broadcast: true })
@@ -304,10 +327,10 @@ export function LoomyCard(props: {
       {snapshot ? (
         <>
           <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'accounts'}>
-            <AccountPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={applyMutationSnapshot} />
+            <AccountPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={applyMutationSnapshot} onNotify={notify} />
           </div>
           <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'models'}>
-            <ModelsPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={applyMutationSnapshot} />
+            <ModelsPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={applyMutationSnapshot} onNotify={notify} />
           </div>
           <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'capabilities'}>
             <CapabilitiesPanel
@@ -315,13 +338,14 @@ export function LoomyCard(props: {
               apiFetch={apiFetch}
               onUpdate={applyMutationSnapshot}
               onSidebarPanelChanged={props.onSidebarPanelChanged}
+              onNotify={notify}
             />
           </div>
           <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'diag'}>
             <DiagPanel snapshot={snapshot} />
           </div>
           <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'tasks'}>
-            <TasksPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={applyMutationSnapshot} />
+            <TasksPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={applyMutationSnapshot} onNotify={notify} />
           </div>
         </>
       ) : null}
@@ -350,6 +374,31 @@ export function LoomyCard(props: {
     <div className={props.surface === 'settings' ? 'dsm-loomy-page dsm-loomy-settings' : 'dsm-loomy-page'}>
       {pageHead}
       <div className="dsm-loomy-page-body">{innerBody}</div>
+      {toast && typeof document !== 'undefined' && document.body
+        ? createPortal(
+            <div className="dsm-loomy-toast-host" aria-live="polite">
+              <div
+                key={toast.id}
+                role={toast.kind === 'error' ? 'alert' : 'status'}
+                className={toast.kind === 'error' ? 'dsm-loomy-toast dsm-loomy-toast-error' : 'dsm-loomy-toast dsm-loomy-toast-ok'}
+              >
+                <span className="dsm-loomy-toast-icon" aria-hidden="true">
+                  {toast.kind === 'error' ? '✕' : '✓'}
+                </span>
+                <span className="dsm-loomy-toast-text">{toast.text}</span>
+                <button
+                  type="button"
+                  className="dsm-loomy-toast-close"
+                  aria-label="关闭提示"
+                  onClick={dismissToast}
+                >
+                  ×
+                </button>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   )
 }

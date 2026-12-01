@@ -10,13 +10,12 @@ export function TasksPanel(props: {
   snapshot: LoomySnapshot
   apiFetch: <T = any>(path: string, init?: RequestInit) => Promise<T>
   onUpdate: (snap: LoomySnapshot) => void
+  onNotify?: (kind: 'ok' | 'error', text: string) => void
 }) {
-  const { snapshot, apiFetch, onUpdate } = props
+  const { snapshot, apiFetch, onUpdate, onNotify } = props
   const [inviteInput, setInviteInput] = useState('')
   const [copiedCode, setCopiedCode] = useState<string | undefined>()
   const [busy, setBusy] = useState<string | undefined>()
-  const [err, setErr] = useState<string | undefined>()
-  const [notice, setNotice] = useState<string | undefined>()
 
   const activeAccount = snapshot.accounts.find((a) => a.current) ?? snapshot.accounts[0]
   const cycleDate = snapshot.checkin?.cycleDate || ''
@@ -27,13 +26,11 @@ export function TasksPanel(props: {
 
   const runAction = async (key: string, fn: () => Promise<string | void>) => {
     setBusy(key)
-    setErr(undefined)
-    setNotice(undefined)
     try {
       const msg = await fn()
-      if (msg) setNotice(msg)
+      if (msg) onNotify?.('ok', msg)
     } catch (e: any) {
-      setErr(e?.message || String(e))
+      onNotify?.('error', e?.message || String(e))
     } finally {
       setBusy(undefined)
     }
@@ -84,8 +81,6 @@ export function TasksPanel(props: {
 
   return (
     <div className="dsm-loomy-panel-stack">
-      {err ? <p className="dsm-loomy-error" role="alert">{err}</p> : null}
-      {notice ? <p className="dsm-loomy-ok-banner">{notice}</p> : null}
 
       {/* 1. 每日签到 */}
       <section className="dsm-loomy-section">
