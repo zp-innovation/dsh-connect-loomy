@@ -9,7 +9,7 @@ import { refreshModels } from './catalog.ts'
 import { log } from './logger.ts'
 import { readConfig, seedConfig } from './store.ts'
 import { pickBestAccountSession } from './pool.ts'
-import { maintainPoolBackground } from './snapshot.ts'
+import { buildSnapshot, maintainPoolBackground } from './snapshot.ts'
 import { closeTransport } from './protocol.ts'
 
 export const name = LOOMY_PLUGIN_NAME
@@ -78,6 +78,7 @@ export function apply(ctx: Context, config: any): void {
       const best = pickBestAccountSession(cfg)
       await refreshModels(best?.session, true)
       emitModelsUpdated()
+      void buildSnapshot(ctx, { detail: true }).catch(() => {})
     } catch (error: any) {
       log('catalog refresh failed', error?.message ?? error)
     }
@@ -106,8 +107,19 @@ export function apply(ctx: Context, config: any): void {
   }
   void scheduleMaintain()
 
+  const warmSnapshot = () => {
+    if (disposed) return
+    void buildSnapshot(ctx, { detail: true }).catch((error: any) => {
+      log('snapshot warm failed', error?.message ?? error)
+    })
+  }
+  // 首屏秒开：apply 后立刻预热完整快照缓存（不阻塞插件加载）
+  warmSnapshot()
   const warmupTimer = setTimeout(() => {
-    if (!disposed) void maintainPoolBackground(ctx)
+    if (!disposed) {
+      void maintainPoolBackground(ctx)
+      warmSnapshot()
+    }
   }, 1500)
   warmupTimer.unref?.()
 

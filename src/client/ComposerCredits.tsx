@@ -76,7 +76,7 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
   const load = useCallback(async (force = false) => {
     const seq = ++reqSeq.current
     try {
-      const res = await fetch(resolveRequestUrl('/plugins/dsh-connect-loomy/snapshot' + (force ? '?refresh=1' : '')), {
+      const res = await fetch(resolveRequestUrl('/plugins/dsh-connect-loomy/snapshot' + (force ? '?refresh=1' : '?fast=1')), {
         credentials: 'same-origin',
         headers: { accept: 'application/json' },
       })

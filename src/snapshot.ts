@@ -29,6 +29,26 @@ const inFlightCreditReads = new Map<string, Promise<{ credits?: { total: number;
 let inFlightBackground: Promise<void> | undefined
 let lastAutoCheckinCycle = ''
 
+// ── 秒开：内存快照缓存（stale-while-revalidate）────────────────────────
+// 点击插件时直接返回上一份完整快照（零上游请求），后台定时刷新它。
+// 只有 buildSnapshot(非 fast) 才会更新它，避免用薄快照覆盖完整数据。
+const SNAPSHOT_FAST_TTL_MS = 30_000
+const DETAIL_CACHE_TTL_MS = 5 * 60_000
+let lastSnapshot: LoomySnapshot | undefined
+let lastSnapshotAtMs = 0
+const detailCache = new Map<string, {
+  atMs: number
+  onboarding?: LoomyOnboardingSnapshot
+  inviteCodes?: Array<{ code: string; usedCount: number; maxUses: number; status: string }>
+  activated?: boolean
+}>()
+
+export function clearSnapshotCache(): void {
+  lastSnapshot = undefined
+  lastSnapshotAtMs = 0
+  detailCache.clear()
+}
+
 export function recordFailure(message: string): void {
   const clean = message.trim().slice(0, 240)
   if (!clean) return
@@ -166,16 +186,21 @@ async function readAccountCreditsOnce(
 
 export async function buildSnapshot(
   ctx: Context,
-  options: { detail?: boolean; forceModels?: boolean; forceCredits?: boolean } = {},
+  options: { detail?: boolean; forceModels?: boolean; forceCredits?: boolean; fast?: boolean } = {},
 ): Promise<LoomySnapshot> {
+  // 秒开路径：命中近期完整快照则直接返回，不做任何 config 读取或上游请求。
+  if (options.fast && lastSnapshot && Date.now() - lastSnapshotAtMs < SNAPSHOT_FAST_TTL_MS) {
+    return lastSnapshot
+  }
+  const fast = options.fast === true
   const cfg = await readConfig(ctx)
   const caps = capabilitiesOf(cfg)
   const rawAccounts = orderedAccountsForPool(readAccounts(cfg), caps.poolOrderIds)
   const active = rawAccounts.find((a) => a.id === cfg.activeAccountId) ?? rawAccounts[0]
   const activeId = active?.id || ''
 
-  const catalogAccount = pickBestAccountSession(cfg) ?? active
-  const modelsMap = await refreshModels(catalogAccount?.session, options.forceModels === true)
+  const catalogAccount = fast ? undefined : (pickBestAccountSession(cfg) ?? active)
+  const modelsMap = await refreshModels(catalogAccount?.session, options.forceModels === true && !fast)
   const models = Object.values(modelsMap).map(toPublicModel)
   const visibleModelIds = Array.isArray(cfg.enabledModelIds) && cfg.enabledModelIds.length > 0
     ? cfg.enabledModelIds.filter((id) => models.some((m) => m.id === id))
@@ -189,15 +214,26 @@ export async function buildSnapshot(
   let activated: boolean | undefined
 
   if (active) {
-    const res = await readAccountCreditsOnce(active, ctx, options.forceCredits === true || options.detail === true)
+    const cachedCredit = accountCreditCache.get(active.id)
+    const res = fast
+      ? (cachedCredit ? { credits: cachedCredit.credits, error: cachedCredit.error } : {})
+      : await readAccountCreditsOnce(active, ctx, options.forceCredits === true || options.detail === true)
     if (res.credits) {
       activeCredits = { ...res.credits, fetchedAtMs: Date.now() }
     } else if (res.error) {
       creditsError = res.error
-      recordFailure(res.error)
+      if (!fast) recordFailure(res.error)
     }
 
-    if (options.detail) {
+    if (options.detail || fast) {
+      if (fast) {
+        const dc = detailCache.get(active.session)
+        if (dc && Date.now() - dc.atMs < DETAIL_CACHE_TTL_MS) {
+          onboarding = dc.onboarding
+          inviteCodes = dc.inviteCodes
+          activated = dc.activated
+        }
+      } else {
       const [obRes, invRes, actRes] = await Promise.allSettled([
         fetchOnboarding(active.session),
         fetchInviteCodes(active.session),
@@ -219,13 +255,15 @@ export async function buildSnapshot(
       }
       if (invRes.status === 'fulfilled') inviteCodes = invRes.value
       if (actRes.status === 'fulfilled') activated = actRes.value.activated
+      detailCache.set(active.session, { atMs: Date.now(), onboarding, inviteCodes, activated })
+      }
     }
   }
 
   const creditResults = new Map<string, { credits?: any; error?: string }>()
   if (active && activeCredits) creditResults.set(active.id, { credits: activeCredits })
   const targets = rawAccounts.filter((acc) => acc.id !== activeId || !activeCredits)
-  if (options.forceCredits) {
+  if (options.forceCredits && !fast) {
     await runWithConcurrency(targets, 3, async (acc) => {
       creditResults.set(acc.id, await readAccountCreditsOnce(acc, ctx, true))
     })
@@ -256,7 +294,7 @@ export async function buildSnapshot(
 
   const cat = catalogStatus()
 
-  return {
+  const result: LoomySnapshot = {
     plugin: LOOMY_PLUGIN_NAME,
     version: '1.0.1',
     providerId: LOOMY_PROVIDER,
@@ -290,6 +328,13 @@ export async function buildSnapshot(
     poolLogs: getPoolLogs(),
     logs: readLogs(50),
   }
+
+  // 只有完整（非 fast）快照才写入缓存，保证点击时拿到的是全量数据。
+  if (!fast) {
+    lastSnapshot = result
+    lastSnapshotAtMs = Date.now()
+  }
+  return result
 }
 
 async function probeAccountWithModel(account: LoomyAccount, modelId: string, speedtest = false): Promise<LoomyModelProbeResult> {

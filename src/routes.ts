@@ -122,9 +122,10 @@ export function registerRoutes(ctx: Context): void {
     })
 
     mount('/snapshot', 'GET', async (_req, res, url) => {
+      const fast = url.searchParams.get('fast') === '1'
       const detail = url.searchParams.get('detail') === '1'
       const forceCredits = url.searchParams.get('refresh') === '1'
-      const snap = await buildSnapshot(ctx, { detail, forceCredits })
+      const snap = await buildSnapshot(ctx, { detail, forceCredits, fast })
       sendJson(res, 200, snap)
     })
 

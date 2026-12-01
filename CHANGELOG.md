@@ -1,3 +1,12 @@
+## 1.0.2 (2026-12-01) — 秒开与会话稳定性深度优化
+
+- 秒开：服务端内存快照缓存（fast=1 零上游请求），客户端 stale-while-revalidate 先渲染后补全；apply() 与后台定时器预热完整快照。实测热缓存命中 1ms。
+- 连接池：新增 src/transport.mjs（undici Keep-Alive 长连接池 + 代理支持），降低 TCP/TLS 握手抖动。
+- 错误契约：LlmError 标准错误码 + providerRetryPolicy()（指数退避重试），正确触发上下文压缩 / 图片卸载 / 多账号故障转移。
+- 流式自愈：识别流内 json.error、CRLF 与尾帧刷新、空闲看门狗与断流检测。
+- 账号池健康：熔断冷却、跨日重置、模型繁忙避让、/pool/sweep 与 /pool/reset。
+- 模型目录：修复回退锁死，过滤纯视频模型，GET /api/v1/models 实测远程目录 11 个对话模型。
+
 ## 1.0.1 — DSH connector installability fixes
 
 - 修复客户端包重复 `__ModuleLoader__.load` 包装，保证 DSH 只识别一次注册。

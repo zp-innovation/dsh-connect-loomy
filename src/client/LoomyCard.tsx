@@ -91,13 +91,20 @@ export function LoomyCard(props: {
     broadcastSnapshot(snap)
   }, [])
 
-  const refresh = useCallback(async (detail = true) => {
+  // 秒开：fast 直接命中服务端内存快照（零上游请求），detail 在后台刷新。
+  // 快路径不 abort 其它请求；只有 detail 请求之间互相 abort，避免首次快渲染被取消。
+  const refresh = useCallback(async (opts: { detail?: boolean; fast?: boolean } = {}) => {
+    const fast = opts.fast === true
+    const detail = opts.detail === true
     const seq = ++reqSeq.current
-    abortRef.current?.abort()
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
-    abortRef.current = ctrl
+    if (!fast) {
+      abortRef.current?.abort()
+      abortRef.current = ctrl
+    }
+    const query = fast ? '?fast=1' : detail ? '?detail=1' : ''
     try {
-      const snap = await apiFetch<LoomySnapshot>(`/snapshot${detail ? '?detail=1' : ''}`, {
+      const snap = await apiFetch<LoomySnapshot>(`/snapshot${query}`, {
         ...(ctrl ? { signal: ctrl.signal } : {}),
       })
       if (!mounted.current || seq !== reqSeq.current) return
@@ -106,24 +113,27 @@ export function LoomyCard(props: {
     } catch (e: any) {
       if (e?.name === 'AbortError') return
       if (!mounted.current || seq !== reqSeq.current) return
-      setLoadErr(e?.message || String(e))
+      if (!fast) setLoadErr(e?.message || String(e))
     }
   }, [])
 
   useEffect(() => {
-    void refresh(true)
+    // 先秒开渲染，再后台补全详情（stale-while-revalidate）
+    void refresh({ fast: true })
+    void refresh({ detail: true })
   }, [refresh])
 
   useEffect(() => {
     const sec = snapshot?.capabilities.pollIntervalSec ?? 300
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return
-      void refresh(false)
+      void refresh({ fast: true })
     }, Math.max(30, sec) * 1000)
 
     const onVisibility = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
-        void refresh(true)
+        void refresh({ fast: true })
+        void refresh({ detail: true })
       }
     }
     const onExternalSync = (ev: Event) => {
