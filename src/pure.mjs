@@ -408,6 +408,7 @@ function parseModels(payload) {
     if (typeof row?.type === "string" && row.type !== "chat") continue
 
     const caps = row?.capabilities && typeof row.capabilities === "object" ? row.capabilities : undefined
+    if (Array.isArray(caps?.output_modalities) && !hasModality(caps.output_modalities, "text")) continue
     const [name, rate] = splitRateSuffix(typeof row?.name === "string" && row.name.trim() ? row.name : id)
     const efforts = Array.isArray(row?.reasoning_efforts)
       ? row.reasoning_efforts.filter((e) => typeof e === "string" && e.trim() !== "")

@@ -12,15 +12,29 @@ export interface SettingsLike {
 }
 
 const memoryByCtx = new WeakMap<object, LoomyConfigShape>()
+const writeQueueByCtx = new WeakMap<object, Promise<void>>()
 
 export function settingsOf(ctx: Context): SettingsLike | undefined {
   const settings = (ctx as any)?.settings
   return settings && typeof settings === 'object' ? settings as SettingsLike : undefined
 }
 
+export function seedConfig(ctx: Context, config: unknown): void {
+  if (ctx && typeof ctx === 'object' && config && typeof config === 'object') {
+    memoryByCtx.set(ctx as object, config as LoomyConfigShape)
+  }
+}
+
 function fromContextConfig(ctx: Context): LoomyConfigShape | undefined {
-  const raw = (ctx as any)?.config ?? (ctx as any)?.fiber?.entry?.options?.config
-  return raw && typeof raw === 'object' ? raw as LoomyConfigShape : undefined
+  try {
+    const fiberCfg = (ctx as any)?.fiber?.entry?.options?.config
+    if (fiberCfg && typeof fiberCfg === 'object') return fiberCfg as LoomyConfigShape
+  } catch {}
+  try {
+    const raw = (ctx as any)?.config
+    if (raw && typeof raw === 'object') return raw as LoomyConfigShape
+  } catch {}
+  return undefined
 }
 
 function cleanPatch(input: Record<string, unknown>): Record<string, unknown> {
@@ -50,7 +64,7 @@ export async function readConfig(ctx: Context): Promise<LoomyConfigShape> {
   return memoryByCtx.get(ctx as object) ?? fromContextConfig(ctx) ?? {}
 }
 
-export async function writeConfig(
+async function applyWriteConfig(
   ctx: Context,
   patch: Partial<LoomyConfigShape> | ((old: LoomyConfigShape) => LoomyConfigShape),
 ): Promise<void> {
@@ -87,4 +101,15 @@ export async function writeConfig(
   }
 
   throw new Error('DSH settings 服务不支持写入')
+}
+
+export function writeConfig(
+  ctx: Context,
+  patch: Partial<LoomyConfigShape> | ((old: LoomyConfigShape) => LoomyConfigShape),
+): Promise<void> {
+  const key = (ctx as unknown as object) || {}
+  const prev = writeQueueByCtx.get(key) ?? Promise.resolve()
+  const next = prev.catch(() => {}).then(() => applyWriteConfig(ctx, patch))
+  writeQueueByCtx.set(key, next)
+  return next
 }

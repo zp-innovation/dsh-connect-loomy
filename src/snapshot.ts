@@ -6,12 +6,28 @@ import { accountFromSession, readAccounts, upsertAccount } from './accounts.ts'
 import { _pure, chatFetch, claimAllTasks, claimDailyQuota, credentialOf, fetchActivation, fetchBalances, fetchInviteCodes, fetchOnboarding, quotaToRemember, readDesktopSession, readUsage } from './protocol.ts'
 import { catalogStatus, refreshModels } from './catalog.ts'
 import { declaredDshEfforts, resolveDefaultDshEffort } from './adapter.ts'
+import {
+  getAccountHealth,
+  getPoolLogs,
+  orderedAccountsForPool,
+  pickBestAccountSession,
+  recordAccountOutcome,
+  recordAccountSuccess,
+  resetAccountHealth,
+  runWithConcurrency,
+  syncAccountCreditHealth,
+} from './pool.ts'
 import { readLogs, log } from './logger.ts'
 import type { LoomyAccount, LoomyDesktopCandidate, LoomyModelProbeResult, LoomyOnboardingSnapshot, LoomyPublicModel, LoomySnapshot } from './types.ts'
+
+export { orderedAccountsForPool }
 
 const probeStore = new Map<string, LoomyModelProbeResult>()
 const failureHistory: string[] = []
 const accountCreditCache = new Map<string, { atMs: number; credits?: { total: number; daily: number; permanent: number; dailyQuota?: number; dailyResetAt?: string }; error?: string }>()
+const inFlightCreditReads = new Map<string, Promise<{ credits?: { total: number; daily: number; permanent: number; dailyQuota?: number; dailyResetAt?: string }; error?: string }>>()
+let inFlightBackground: Promise<void> | undefined
+let lastAutoCheckinCycle = ''
 
 export function recordFailure(message: string): void {
   const clean = message.trim().slice(0, 240)
@@ -56,21 +72,6 @@ export function toPublicModel(m: any): LoomyPublicModel {
   }
 }
 
-export function orderedAccountsForPool(accounts: LoomyAccount[], orderIds: string[]): LoomyAccount[] {
-  if (!orderIds.length) return accounts
-  const byId = new Map(accounts.map((a) => [a.id, a]))
-  const out: LoomyAccount[] = []
-  for (const id of orderIds) {
-    const found = byId.get(id)
-    if (found) {
-      out.push(found)
-      byId.delete(id)
-    }
-  }
-  for (const rest of byId.values()) out.push(rest)
-  return out
-}
-
 export function discoverDesktopCandidates(existingAccounts: LoomyAccount[]): LoomyDesktopCandidate[] {
   const found = readDesktopSession()
   if (!found?.session) return []
@@ -98,52 +99,68 @@ async function readAccountCreditsOnce(
   if (!force && cached && Date.now() - cached.atMs < 45_000) {
     return { credits: cached.credits, error: cached.error }
   }
+  const existingFlight = inFlightCreditReads.get(account.id)
+  if (existingFlight && !force) return existingFlight
+
+  const task = (async () => {
+    try {
+      const cred = _pure.credentialOf({
+        access: account.session,
+        phone: account.phone,
+        userid: account.userid,
+        dailyQuota: account.dailyQuota,
+        dailyCycleDate: account.dailyCycleDate,
+      })
+      const [pools, usageVal] = await Promise.all([
+        fetchBalances(account.session),
+        readUsage(cred).catch(() => undefined),
+      ])
+      if (!pools) {
+        const err = '积分接口未返回 balance'
+        accountCreditCache.set(account.id, { atMs: Date.now(), error: err })
+        return { error: err }
+      }
+      const cycleDate = _pure.beijingCycleDate(Date.now())
+      const remembered = usageVal ? quotaToRemember(usageVal, cred) : undefined
+      if (remembered && ctx) {
+        try {
+          const cfg = await readConfig(ctx)
+          const nextAccounts = readAccounts(cfg).map((a) =>
+            a.id === account.id
+              ? { ...a, dailyQuota: remembered.dailyQuota, dailyCycleDate: remembered.dailyCycleDate }
+              : a,
+          )
+          await writeConfig(ctx, { accounts: nextAccounts })
+        } catch {}
+      }
+      const dailyQuota = remembered?.dailyQuota
+        ?? (usageVal?._quota?.known ? usageVal._quota.value : undefined)
+        ?? (_pure.quotaCoversCycle(account.dailyCycleDate, Date.now()) ? account.dailyQuota : undefined)
+      const credits = {
+        total: Number(pools.total ?? 0),
+        daily: Number(pools.daily ?? 0),
+        permanent: Number(pools.permanent ?? 0),
+        ...(typeof dailyQuota === 'number' && dailyQuota > 0 ? { dailyQuota } : {}),
+        dailyResetAt: _pure.beijingResetAt(cycleDate, Date.now()),
+      }
+      accountCreditCache.set(account.id, { atMs: Date.now(), credits })
+      syncAccountCreditHealth(account.id, credits.total)
+      return { credits }
+    } catch (e: any) {
+      const msg = e?.message || String(e)
+      if (e?.signIn === 'expired' || e?.status === 401) {
+        recordAccountOutcome(account, 'rejected', msg)
+      }
+      accountCreditCache.set(account.id, { atMs: Date.now(), error: msg })
+      return { error: msg }
+    }
+  })()
+
+  inFlightCreditReads.set(account.id, task)
   try {
-    const cred = _pure.credentialOf({
-      access: account.session,
-      phone: account.phone,
-      userid: account.userid,
-      dailyQuota: account.dailyQuota,
-      dailyCycleDate: account.dailyCycleDate,
-    })
-    const [pools, usageVal] = await Promise.all([
-      fetchBalances(account.session),
-      readUsage(cred).catch(() => undefined),
-    ])
-    if (!pools) {
-      const err = '积分接口未返回 balance'
-      accountCreditCache.set(account.id, { atMs: Date.now(), error: err })
-      return { error: err }
-    }
-    const cycleDate = _pure.beijingCycleDate(Date.now())
-    const remembered = usageVal ? quotaToRemember(usageVal, cred) : undefined
-    if (remembered && ctx) {
-      try {
-        const cfg = await readConfig(ctx)
-        const nextAccounts = readAccounts(cfg).map((a) =>
-          a.id === account.id
-            ? { ...a, dailyQuota: remembered.dailyQuota, dailyCycleDate: remembered.dailyCycleDate }
-            : a,
-        )
-        await writeConfig(ctx, { accounts: nextAccounts })
-      } catch {}
-    }
-    const dailyQuota = remembered?.dailyQuota
-      ?? (usageVal?._quota?.known ? usageVal._quota.value : undefined)
-      ?? (_pure.quotaCoversCycle(account.dailyCycleDate, Date.now()) ? account.dailyQuota : undefined)
-    const credits = {
-      total: Number(pools.total ?? 0),
-      daily: Number(pools.daily ?? 0),
-      permanent: Number(pools.permanent ?? 0),
-      ...(typeof dailyQuota === 'number' && dailyQuota > 0 ? { dailyQuota } : {}),
-      dailyResetAt: _pure.beijingResetAt(cycleDate, Date.now()),
-    }
-    accountCreditCache.set(account.id, { atMs: Date.now(), credits })
-    return { credits }
-  } catch (e: any) {
-    const msg = e?.message || String(e)
-    accountCreditCache.set(account.id, { atMs: Date.now(), error: msg })
-    return { error: msg }
+    return await task
+  } finally {
+    if (inFlightCreditReads.get(account.id) === task) inFlightCreditReads.delete(account.id)
   }
 }
 
@@ -157,7 +174,8 @@ export async function buildSnapshot(
   const active = rawAccounts.find((a) => a.id === cfg.activeAccountId) ?? rawAccounts[0]
   const activeId = active?.id || ''
 
-  const modelsMap = await refreshModels(active?.session, options.forceModels === true)
+  const catalogAccount = pickBestAccountSession(cfg) ?? active
+  const modelsMap = await refreshModels(catalogAccount?.session, options.forceModels === true)
   const models = Object.values(modelsMap).map(toPublicModel)
   const visibleModelIds = Array.isArray(cfg.enabledModelIds) && cfg.enabledModelIds.length > 0
     ? cfg.enabledModelIds.filter((id) => models.some((m) => m.id === id))
@@ -204,26 +222,37 @@ export async function buildSnapshot(
     }
   }
 
-  const accountsWithCredits = await Promise.all(
-    rawAccounts.map(async (acc) => {
-      const pub = publicAccount(acc)
-      const isCurrent = acc.id === activeId
-      let credInfo: { credits?: any; error?: string } | undefined
-      if (isCurrent && activeCredits) {
-        credInfo = { credits: activeCredits }
-      } else if (options.forceCredits) {
-        credInfo = await readAccountCreditsOnce(acc, ctx, true)
-      } else {
-        const cached = accountCreditCache.get(acc.id)
-        if (cached) credInfo = { credits: cached.credits, error: cached.error }
-      }
-      return {
-        ...pub,
-        current: isCurrent,
-        ...(credInfo?.credits ? { credits: credInfo.credits } : {}),
-      }
-    }),
-  )
+  const creditResults = new Map<string, { credits?: any; error?: string }>()
+  if (active && activeCredits) creditResults.set(active.id, { credits: activeCredits })
+  const targets = rawAccounts.filter((acc) => acc.id !== activeId || !activeCredits)
+  if (options.forceCredits) {
+    await runWithConcurrency(targets, 3, async (acc) => {
+      creditResults.set(acc.id, await readAccountCreditsOnce(acc, ctx, true))
+    })
+  } else {
+    for (const acc of targets) {
+      const cached = accountCreditCache.get(acc.id)
+      if (cached) creditResults.set(acc.id, { credits: cached.credits, error: cached.error })
+    }
+  }
+
+  const nowMs = Date.now()
+  const accountsWithCredits = rawAccounts.map((acc) => {
+    const pub = publicAccount(acc)
+    const isCurrent = acc.id === activeId
+    const credInfo = creditResults.get(acc.id)
+    const h = getAccountHealth(acc.id, Boolean(acc.disabled), nowMs)
+    return {
+      ...pub,
+      current: isCurrent,
+      health: h.health,
+      ...(h.cooldownUntilMs ? { cooldownUntilMs: h.cooldownUntilMs } : {}),
+      ...(h.excludedReason ? { excludedReason: h.excludedReason } : {}),
+      ...(h.consecutiveFailures > 0 ? { consecutiveFailures: h.consecutiveFailures } : {}),
+      ...(h.lastSuccessAtMs ? { lastSuccessAtMs: h.lastSuccessAtMs } : {}),
+      ...(credInfo?.credits ? { credits: credInfo.credits } : {}),
+    }
+  })
 
   const cat = catalogStatus()
 
@@ -258,35 +287,18 @@ export async function buildSnapshot(
     catalogSource: cat.source,
     ...(cat.refreshedAtMs ? { catalogRefreshedAtMs: cat.refreshedAtMs } : {}),
     recentFailures: [...failureHistory],
+    poolLogs: getPoolLogs(),
     logs: readLogs(50),
   }
 }
 
-export async function runModelProbe(
-  ctx: Context,
-  modelId: string,
-  speedtest = false,
-): Promise<LoomyModelProbeResult> {
-  const cfg = await readConfig(ctx)
-  const rawAccounts = readAccounts(cfg)
-  const active = rawAccounts.find((a) => a.id === cfg.activeAccountId) ?? rawAccounts[0]
-  if (!active) {
-    const res: LoomyModelProbeResult = {
-      modelId,
-      outcome: 'rejected',
-      atMs: Date.now(),
-      message: '请先添加 Loomy 账号',
-    }
-    setProbeResult(res)
-    return res
-  }
-
+async function probeAccountWithModel(account: LoomyAccount, modelId: string, speedtest = false): Promise<LoomyModelProbeResult> {
   const startedAt = Date.now()
   const prompt = speedtest
     ? 'Reply with a concise 40-word explanation of how token streaming works.'
     : 'Reply with OK only.'
   try {
-    const cred = credentialOf(active.session)
+    const cred = credentialOf(account.session)
     const resp = await chatFetch({
       input: 'https://loomyad.xunfei.cn/api/v1/chat/completions',
       init: {
@@ -295,7 +307,8 @@ export async function runModelProbe(
         body: JSON.stringify({
           model: modelId,
           messages: [{ role: 'user', content: prompt }],
-          max_tokens: speedtest ? 128 : 16,
+          ...(modelId !== 'auto' ? { reasoning: { effort: 'none' } } : {}),
+          max_tokens: speedtest ? 128 : 32,
           stream: false,
         }),
         signal: AbortSignal.timeout(45_000),
@@ -311,22 +324,19 @@ export async function runModelProbe(
       else if (resp.status === 429) outcome = 'rate-limited'
       else if (resp.status === 503 || resp.status === 504) outcome = 'model-busy'
       else if (_pure.looksLikeInsufficientPoints(txt)) outcome = 'out-of-credit'
-      const res: LoomyModelProbeResult = {
+      return {
         modelId,
         outcome,
         atMs: Date.now(),
         latencyMs,
         message: txt.slice(0, 180) || `HTTP ${resp.status}`,
       }
-      setProbeResult(res)
-      recordFailure(`${modelId}: ${res.message}`)
-      return res
     }
     const json: any = await resp.json().catch(() => ({}))
     const outTokens = Number(json?.usage?.completion_tokens ?? 0)
     const sec = Math.max(0.05, latencyMs / 1000)
     const tps = speedtest && outTokens > 0 ? Math.round((outTokens / sec) * 10) / 10 : undefined
-    const res: LoomyModelProbeResult = {
+    return {
       modelId,
       outcome: 'ok',
       atMs: Date.now(),
@@ -335,19 +345,113 @@ export async function runModelProbe(
       ...(tps !== undefined ? { tps } : {}),
       ...(outTokens > 0 ? { outputTokens: outTokens } : {}),
     }
-    setProbeResult(res)
-    return res
   } catch (e: any) {
-    const res: LoomyModelProbeResult = {
+    return {
       modelId,
       outcome: 'error',
       atMs: Date.now(),
       latencyMs: Date.now() - startedAt,
       message: (e?.message || String(e)).slice(0, 180),
     }
+  }
+}
+
+export async function runModelProbe(
+  ctx: Context,
+  modelId: string,
+  speedtest = false,
+): Promise<LoomyModelProbeResult> {
+  const cfg = await readConfig(ctx)
+  const active = pickBestAccountSession(cfg) ?? readAccounts(cfg)[0]
+  if (!active) {
+    const res: LoomyModelProbeResult = {
+      modelId,
+      outcome: 'rejected',
+      atMs: Date.now(),
+      message: '请先添加 Loomy 账号',
+    }
     setProbeResult(res)
-    recordFailure(`${modelId}: ${res.message}`)
     return res
+  }
+
+  const res = await probeAccountWithModel(active, modelId, speedtest)
+  setProbeResult(res)
+  if (res.outcome === 'ok') {
+    recordAccountSuccess(active, modelId)
+  } else {
+    recordFailure(`${modelId}: ${res.message || res.outcome}`)
+  }
+  return res
+}
+
+export async function sweepPool(ctx: Context, modelId?: string): Promise<LoomySnapshot> {
+  const cfg = await readConfig(ctx)
+  const accounts = readAccounts(cfg).filter((a) => !a.disabled)
+  const targetModel = modelId || 'spark-x'
+  await runWithConcurrency(accounts, 3, async (acc) => {
+    const credRes = await readAccountCreditsOnce(acc, ctx, true)
+    const probe = await probeAccountWithModel(acc, targetModel, false)
+    if (probe.outcome === 'ok') {
+      recordAccountSuccess(acc, targetModel)
+      if (credRes.credits) syncAccountCreditHealth(acc.id, credRes.credits.total)
+    } else {
+      const poolOutcome = probe.outcome === 'rejected'
+        ? 'rejected'
+        : probe.outcome === 'out-of-credit'
+          ? 'out-of-credit'
+          : probe.outcome === 'rate-limited'
+            ? 'rate-limited'
+            : probe.outcome === 'model-busy'
+              ? 'model-busy'
+              : 'error'
+      recordAccountOutcome(acc, poolOutcome, probe.message || probe.outcome, { modelId: targetModel })
+    }
+  })
+  return buildSnapshot(ctx, { detail: true, forceCredits: false })
+}
+
+export async function maintainPoolBackground(ctx: Context): Promise<void> {
+  if (inFlightBackground) return inFlightBackground
+  const task = (async () => {
+    try {
+      const cfg = await readConfig(ctx)
+      if (cfg.enabled === false) return
+      const caps = capabilitiesOf(cfg)
+      const accounts = readAccounts(cfg).filter((a) => !a.disabled)
+      if (!accounts.length) return
+
+      await runWithConcurrency(accounts, 3, async (acc) => {
+        await readAccountCreditsOnce(acc, ctx, false)
+      })
+
+      const cycle = _pure.beijingCycleDate(Date.now())
+      if (caps.autoCheckin && lastAutoCheckinCycle !== cycle) {
+        lastAutoCheckinCycle = cycle
+        await runWithConcurrency(accounts, 2, async (acc) => {
+          if (acc.lastCheckinDate === cycle) return
+          try {
+            const res = await checkinAccount(ctx, acc.id, { claimTasks: caps.autoClaimTasks })
+            log('auto checkin', acc.label || acc.id, res.outcome, res.message)
+          } catch (e: any) {
+            log('auto checkin failed', acc.label || acc.id, e?.message || String(e))
+          }
+        })
+      }
+
+      const best = pickBestAccountSession(cfg) ?? accounts[0]
+      if (best?.session) {
+        await refreshModels(best.session, false)
+      }
+    } catch (e: any) {
+      log('background maintain failed', e?.message || String(e))
+    }
+  })()
+
+  inFlightBackground = task
+  try {
+    await task
+  } finally {
+    if (inFlightBackground === task) inFlightBackground = undefined
   }
 }
 
@@ -365,6 +469,8 @@ export async function importDesktopIntoPool(ctx: Context): Promise<{ imported: n
   })
   const accounts = upsertAccount(cfg, account)
   await writeConfig(ctx, { accounts, activeAccountId: cfg.activeAccountId || account.id })
+  clearAccountCreditCache(account.id)
+  resetAccountHealth(account.id)
   log('desktop session imported', account.id, label)
   return { imported: 1 }
 }
@@ -400,6 +506,7 @@ export async function checkinAccount(
     )
     await writeConfig(ctx, { accounts: nextAccounts })
     clearAccountCreditCache(target.id)
+    recordAccountSuccess(target)
   }
   let tasks: any
   if (options.claimTasks) {

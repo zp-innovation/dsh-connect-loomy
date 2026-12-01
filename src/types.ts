@@ -106,6 +106,11 @@ export interface LoomySnapshot {
   status: 'signed-in' | 'signed-out' | 'error'
   accounts: Array<LoomyAccount & {
     current: boolean
+    health?: 'ok' | 'cooling' | 'out-of-credit' | 'rejected' | 'disabled'
+    cooldownUntilMs?: number
+    excludedReason?: string
+    consecutiveFailures?: number
+    lastSuccessAtMs?: number
     credits?: {
       total: number
       daily: number
@@ -141,6 +146,7 @@ export interface LoomySnapshot {
   catalogSource: 'remote' | 'fallback'
   catalogRefreshedAtMs?: number
   recentFailures: string[]
+  poolLogs?: Array<{ atMs: number; level: 'info' | 'warn' | 'error'; message: string; accountId?: string; modelId?: string }>
   logs: string[]
 }
 

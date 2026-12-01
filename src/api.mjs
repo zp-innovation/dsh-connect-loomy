@@ -9,6 +9,7 @@
 
 import { _pure } from "./pure.mjs"
 import { secrets, traceId } from "./crypto.mjs"
+import { fuseSignals, isTimeoutError, sleepAbortable, transportFetch } from "./transport.mjs"
 import {
   APP_ID,
   AUTH_ERROR_CODES,
@@ -53,37 +54,55 @@ function integrationHeaders(session) {
  * ⚠ 上游有部分错误是 **HTTP 200 + 信封 `{code:"100002"}`**，
  *   所以「状态码 ok」不等于「成功」—— 一律交给 ensureSuccess 判业务码。
  */
-export async function tokenRequest(method, pathAndQuery, session, body, what, fetcher = fetch, options = {}) {
-  try {
-    return await tokenOnce(method, pathAndQuery, session, body, what, fetcher)
-  } catch (error) {
-    // 认证失败先按「可能只是抖动」处理：等 AUTH_RETRY_DELAY_MS 原样重试一次。
-    // 实测上游会偶发 401（同一 session 前后两分钟一次 200 一次 401，见 signin.mjs 顶部），
-    // 而宿主把一次 401 直接写成「登录已过期」并且**不会自己清除** —— 代价不对称，
-    // 所以这里宁可多发一次只读请求。写端点（签到）同样安全：401 表示没生效。
-    if (error?.signIn !== "expired" || options.authRetry === false) throw error
-    await sleep(AUTH_RETRY_DELAY_MS)
-    return await tokenOnce(method, pathAndQuery, session, body, what, fetcher)
+export async function tokenRequest(method, pathAndQuery, session, body, what, fetcher = transportFetch, options = {}) {
+  const maxTransient = options.transientRetry === false ? 0 : 2
+  let authRetried = false
+  let transientCount = 0
+  for (;;) {
+    try {
+      return await tokenOnce(method, pathAndQuery, session, body, what, fetcher, options.signal)
+    } catch (error) {
+      if (options.signal?.aborted) throw error
+      if (error?.signIn === "expired" && options.authRetry !== false && !authRetried) {
+        authRetried = true
+        const ok = await sleepAbortable(AUTH_RETRY_DELAY_MS, options.signal)
+        if (!ok) throw error
+        continue
+      }
+      const isTransient = error?.status === 503 || error?.status === 504 || error?.status === 429
+      if (isTransient && transientCount < maxTransient) {
+        transientCount += 1
+        const delayMs = transientCount === 1 ? 180 : 420
+        const ok = await sleepAbortable(delayMs, options.signal)
+        if (!ok) throw error
+        continue
+      }
+      throw error
+    }
   }
 }
 
 /** 单次请求（tokenRequest 的实体，失败不重试）。 */
-async function tokenOnce(method, pathAndQuery, session, body, what, fetcher = fetch) {
+async function tokenOnce(method, pathAndQuery, session, body, what, fetcher = transportFetch, callerSignal) {
   const headers = { ...integrationHeaders(assertSession(session)), Accept: "application/json" }
   let payload
   if (body !== undefined) headers["Content-Type"] = "application/json"
   if (body !== undefined) payload = JSON.stringify(body)
 
+  const fused = fuseSignals(callerSignal, REQUEST_TIMEOUT_MS)
   let res
   try {
     res = await fetcher(`${INTEGRATION_BASE}${pathAndQuery}`, {
       method,
       headers,
       ...(payload === undefined ? {} : { body: payload }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: fused.signal,
     })
   } catch (error) {
-    throw networkError(what, error)
+    if (callerSignal?.aborted && !fused.isTimedOut()) throw error
+    throw networkError(what, error, fused.isTimedOut())
+  } finally {
+    fused.dispose()
   }
 
   const json = await readJson(res)
@@ -133,10 +152,10 @@ function httpError(status, message, code) {
  *   超时（AbortSignal.timeout / 20 秒没响应）→ 504 `upstream_timeout`：宿主退避或换号；
  *   其它（断连 / 拒连 / DNS）        → 503 `upstream_unavailable`：暂时不可用，同样可重试。
  */
-function networkError(what, error) {
+function networkError(what, error, forceTimedOut = false) {
   const detail = String(error?.message ?? error)
   const timedOut =
-    error?.name === "TimeoutError" || error?.name === "AbortError" || error?.code === "ABORT_ERR"
+    forceTimedOut || error?.name === "AbortError" || isTimeoutError(error)
   return timedOut
     ? httpError(
         504,
@@ -170,7 +189,7 @@ async function readJson(res) {
  *
  * 注意它**不回 dailyQuota**（实测），所以占比还得靠凭据里的 quota 或流水推导。
  */
-export async function fetchBalances(session, fetcher = fetch) {
+export async function fetchBalances(session, fetcher = transportFetch) {
   const data = await tokenRequest("GET", "/api/v1/points/balance", session, undefined, "积分查询", fetcher)
   const permanent = readNum(data.balance)
   // balance 是核心字段：读不到说明形状变了，**不编造成 0**
@@ -187,7 +206,7 @@ export async function fetchBalances(session, fetcher = fetch) {
  * 消耗**算少**，于是把已空的号误报成「还剩很多」—— 那是往反方向错。
  * 上限 LEDGER_MAX_PAGES 页；翻不满就如实标 partial 并放弃推导（宁缺毋谎）。
  */
-export async function fetchDailyLedger(session, cycleDate, fetcher = fetch) {
+export async function fetchDailyLedger(session, cycleDate, fetcher = transportFetch) {
   const dateOf = (r) => (typeof r?.dailyCycleDate === "string" ? r.dailyCycleDate.trim() : "")
   // 只有 debit + daily 的扣分行才算「今天的消耗」，credit / permanent 行不参与停页判据。
   const isDailyDebit = (r) => r?.direction === "debit" && r?.consumeSource === "daily"
@@ -256,7 +275,7 @@ export async function fetchDailyLedger(session, cycleDate, fetcher = fetch) {
  * ⚠ 幂等判据是 `alreadyProcessed`，重复调用同样回 HTTP 200。
  */
 export async function claimDailyQuota(session, options = {}) {
-  const { fetcher = fetch, inviteCode, deviceId } = options
+  const { fetcher = transportFetch, inviteCode, deviceId } = options
   // ⚠ 首次登录初始化接受 `{inviteCode, deviceId}`：新账号在这一刻就能把邀请码
   //   带上去（客户端 completeFirstLogin 同款）。老账号传了也无害 —— 服务端
   //   只在首次初始化记录，重复调用不覆盖。
@@ -282,9 +301,17 @@ export async function claimDailyQuota(session, options = {}) {
 // 模型目录
 // ════════════════════════════════════════════════════════════════════
 
-export async function fetchModels(session, fetcher = fetch) {
-  const json = await rawGet(`${INTEGRATION_BASE}/api/v1/models`, integrationHeaders(assertSession(session)), fetcher)
-  if (json === null || !json.ok) throw httpError(502, `模型目录查询失败${json?.message ? `：${json.message}` : ""}`)
+export async function fetchModels(session, fetcher = transportFetch) {
+  const headers = integrationHeaders(assertSession(session))
+  let json = await rawGet(`${INTEGRATION_BASE}/api/v1/models`, headers, fetcher)
+  if (json === null || (!json.ok && (json.status === 503 || json.status === 504 || json.status === 429))) {
+    await sleep(250)
+    json = await rawGet(`${INTEGRATION_BASE}/api/v1/models`, headers, fetcher)
+  }
+  if (json === null || !json.ok) {
+    const status = json?.status && json.status >= 400 ? json.status : 503
+    throw httpError(status, `模型目录查询失败${json?.message ? `：${json.message}` : ""}`)
+  }
   const models = parseModels(json.body)
   if (!models.length) throw httpError(502, "Loomy 模型目录为空或格式不认识")
   return models
@@ -315,7 +342,7 @@ function clientBase() {
   }
 }
 
-export async function signedPost(path, param, what, fetcher = fetch) {
+export async function signedPost(path, param, what, fetcher = transportFetch) {
   const body = JSON.stringify({ base: clientBase(), param })
   const headers = {
     ...signedHeaders("POST", path, body, secrets),
@@ -324,11 +351,14 @@ export async function signedPost(path, param, what, fetcher = fetch) {
     // 但出站请求仍必须带官方客户端 UA（见 constants.mjs 的 CLIENT_UA）。
     "user-agent": CLIENT_UA,
   }
+  const fused = fuseSignals(undefined, REQUEST_TIMEOUT_MS)
   let res
   try {
-    res = await fetcher(`${XFYUN_ACCOUNT_BASE}${path}`, { method: "POST", headers, body, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+    res = await fetcher(`${XFYUN_ACCOUNT_BASE}${path}`, { method: "POST", headers, body, signal: fused.signal })
   } catch (error) {
-    throw networkError(what, error)
+    throw networkError(what, error, fused.isTimedOut())
+  } finally {
+    fused.dispose()
   }
   const json = await readJson(res)
   if (!res.ok) throw httpError(res.status, `${what}返回 HTTP ${res.status}`)
@@ -337,7 +367,7 @@ export async function signedPost(path, param, what, fetcher = fetch) {
 }
 
 /** 发送短信验证码。回 msgid 供 checkCode 用。 */
-export async function sendSmsCode(phone, fetcher = fetch) {
+export async function sendSmsCode(phone, fetcher = transportFetch) {
   const payload = await signedPost("/login/phone/sendMsgCode", { ccode: "86", phone: normalizePhone(phone), expire: 300 }, "发送验证码", fetcher)
   const msgid = pickMsgid(payload)
   if (!msgid) throw httpError(502, "验证码已发出但上游没有返回 msgid")
@@ -345,7 +375,7 @@ export async function sendSmsCode(phone, fetcher = fetch) {
 }
 
 /** 验证码换 session。Loomy **没有续期接口**，这个 session 就是 14 天的全部。 */
-export async function loginBySmsCode(phone, code, msgid, fetcher = fetch) {
+export async function loginBySmsCode(phone, code, msgid, fetcher = transportFetch) {
   const payload = await signedPost(
     "/login/phone/checkCode",
     { ccode: "86", phone: normalizePhone(phone), mcode: normalizeCode(code), msgid, expire: 14 * 24 * 3600 },
@@ -367,12 +397,15 @@ function pickMsgid(payload) {
 }
 
 async function rawGet(url, headers, fetcher) {
+  const fused = fuseSignals(undefined, REQUEST_TIMEOUT_MS)
   try {
-    const res = await fetcher(url, { method: "GET", headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+    const res = await fetcher(url, { method: "GET", headers, signal: fused.signal })
     const body = await res.json().catch(() => null)
     return { ok: res.ok, status: res.status, body }
   } catch {
     return null
+  } finally {
+    fused.dispose()
   }
 }
 
@@ -388,7 +421,7 @@ export { looksLikeInsufficientPoints, AUTH_ERROR_CODES, readNum2 as readNumOr }
  * `GET /api/v1/onboarding/tasks` 实测回 `{tasks:{key:bool}, earned, total}`。
  * ⚠ 不要在 usage 的热路径上调它（另一个端点 + 会频繁刷新）。
  */
-export async function fetchOnboarding(session, fetcher = fetch) {
+export async function fetchOnboarding(session, fetcher = transportFetch) {
   const data = await tokenRequest("GET", "/api/v1/onboarding/tasks", session, undefined, "新手任务查询", fetcher)
   return {
     tasks: _pure.normalizeTasks(data?.tasks),
@@ -403,7 +436,7 @@ export async function fetchOnboarding(session, fetcher = fetch) {
  * 判据是响应体的 `alreadyCompleted`（重复领取同样回 200）。
  * 返回 `{ ok, alreadyCompleted, balance }`，不抛错 —— 批量领取不该因一项失败中断。
  */
-export async function completeTask(session, key, fetcher = fetch) {
+export async function completeTask(session, key, fetcher = transportFetch) {
   try {
     const data = await tokenRequest(
       "POST",
@@ -430,7 +463,7 @@ export async function completeTask(session, key, fetcher = fetch) {
  * ⚠ 每项之间不并发：上游对同一账号的并发不友好（对话通道实测会 403），
  *   串行虽然慢一点，但不会把号打成风控。
  */
-export async function claimAllTasks(session, tasks, fetcher = fetch) {
+export async function claimAllTasks(session, tasks, fetcher = transportFetch) {
   const pending = _pure.pendingTasks(tasks ?? {})
   const claimed = []
   const failed = []
@@ -463,7 +496,7 @@ export async function claimAllTasks(session, tasks, fetcher = fetch) {
 // 我们的 `claimDailyQuota` 调的正是这个端点，所以给它加一个可选参数即可。
 
 /** 查自己的邀请码（只读）。多个码时优先 `status === "active"`。 */
-export async function fetchInviteCodes(session, fetcher = fetch) {
+export async function fetchInviteCodes(session, fetcher = transportFetch) {
   const data = await tokenRequest("GET", "/api/v1/invitation-codes", session, undefined, "邀请码查询", fetcher)
   const list = Array.isArray(data?.list) ? data.list : []
   return list
@@ -477,7 +510,7 @@ export async function fetchInviteCodes(session, fetcher = fetch) {
 }
 
 /** 本账号是否已经用过邀请码（只读）。**用过就不能再用**（客户端文案：兑换一次）。 */
-export async function fetchActivation(session, fetcher = fetch) {
+export async function fetchActivation(session, fetcher = transportFetch) {
   const data = await tokenRequest("GET", "/api/v1/points/activation", session, undefined, "邀请状态查询", fetcher)
   return { activated: data?.activated === true }
 }
@@ -488,7 +521,7 @@ export async function fetchActivation(session, fetcher = fetch) {
  * 返回 `{ ok, activated, alreadyActivated, message }`，不抛错 ——
  * 失败不该让调用方（登录流程）整个挂掉。
  */
-export async function bindInviteCode(session, inviteCode, deviceId, fetcher = fetch) {
+export async function bindInviteCode(session, inviteCode, deviceId, fetcher = transportFetch) {
   const code = String(inviteCode ?? "").trim()
   if (!code) return { ok: false, message: "缺少邀请码" }
   const body = { inviteCode: code }

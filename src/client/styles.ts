@@ -71,6 +71,7 @@ export const LOOMY_CARD_CSS = `
 .dsm-loomy-badge-green{--dsm-loomy-promo:var(--dsw-alias-state-success-primary,#22a06b)}
 .dsm-loomy-badge-blue{--dsm-loomy-promo:var(--dsw-alias-brand-primary,#5686fe)}
 .dsm-loomy-badge-amber{--dsm-loomy-promo:var(--dsw-alias-state-warn-primary,#f59e0b)}
+.dsm-loomy-badge-red{--dsm-loomy-promo:var(--dsw-alias-state-error-primary,#ef4444)}
 .dsm-loomy-badge-gray{--dsm-loomy-promo:var(--dsw-alias-label-tertiary,#888)}
 
 .dsm-loomy-candidate{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,#36373b);background:var(--dsw-alias-bg-layer-2,#232529)}

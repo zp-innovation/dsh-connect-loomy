@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { apiFetch, resolveRequestUrl } from './LoomyCard.tsx'
+import { LOOMY_SYNC_EVENT, apiFetch, broadcastSnapshot, resolveRequestUrl } from './LoomyCard.tsx'
 import { LOOMY_CARD_CSS } from './styles.ts'
 import type { LoomySnapshot } from '../types.ts'
 
@@ -19,6 +19,12 @@ function selectedProviderOf(projection: unknown): string | undefined {
   const view = projection as { next?: { provider?: unknown }; lastUsed?: { provider?: unknown } } | undefined
   const sel = view?.next ?? view?.lastUsed
   return typeof sel?.provider === 'string' && sel.provider ? sel.provider : undefined
+}
+
+function accountDotColor(health?: string, current?: boolean): string {
+  if (health === 'rejected' || health === 'out-of-credit') return '#d92d20'
+  if (health === 'cooling') return '#f59e0b'
+  return current ? '#22a06b' : '#71717a'
 }
 
 export function ComposerCreditsGate(props: {
@@ -51,6 +57,7 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
   const rootRef = useRef<HTMLSpanElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
+  const reqSeq = useRef(0)
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -67,6 +74,7 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
   }, [])
 
   const load = useCallback(async (force = false) => {
+    const seq = ++reqSeq.current
     try {
       const res = await fetch(resolveRequestUrl('/plugins/dsh-connect-loomy/snapshot' + (force ? '?refresh=1' : '')), {
         credentials: 'same-origin',
@@ -74,15 +82,36 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
       })
       if (!res.ok) return
       const data = (await res.json()) as LoomySnapshot
+      if (seq !== reqSeq.current) return
       setSnap(data)
     } catch {}
   }, [])
 
   useEffect(() => {
     void load(false)
-    const timer = window.setInterval(() => { void load(false) }, 300_000)
-    return () => window.clearInterval(timer)
-  }, [load])
+    const sec = snap?.capabilities.pollIntervalSec ?? 300
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void load(false)
+    }, Math.max(30, sec) * 1000)
+
+    const onVis = () => {
+      if (!document.hidden) void load(false)
+    }
+    const onSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<LoomySnapshot>).detail
+      if (detail) {
+        reqSeq.current += 1
+        setSnap(detail)
+      }
+    }
+    document.addEventListener('visibilitychange', onVis)
+    window.addEventListener(LOOMY_SYNC_EVENT, onSync)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVis)
+      window.removeEventListener(LOOMY_SYNC_EVENT, onSync)
+    }
+  }, [load, snap?.capabilities.pollIntervalSec])
 
   useEffect(() => {
     if (!open) return
@@ -131,8 +160,17 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
   const switchTo = async (id: string) => {
     setBusy(true)
     try {
-      await apiFetch('/accounts/select', { method: 'POST', body: JSON.stringify({ id }) })
-      await load(true)
+      const res = await apiFetch<{ snapshot?: LoomySnapshot }>('/accounts/select', {
+        method: 'POST',
+        body: JSON.stringify({ id }),
+      })
+      if (res?.snapshot) {
+        reqSeq.current += 1
+        setSnap(res.snapshot)
+        broadcastSnapshot(res.snapshot)
+      } else {
+        await load(true)
+      }
     } finally {
       setBusy(false)
     }
@@ -200,7 +238,7 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
                       >
                         <span
                           className="dsm-loomy-dot"
-                          style={{ background: acc.current ? '#22a06b' : '#71717a' }}
+                          style={{ background: accountDotColor(acc.health, acc.current) }}
                         />
                         <span>{acc.label || acc.maskedPhone || acc.id}{acc.current ? ' · 当前' : ''}</span>
                       </button>

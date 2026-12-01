@@ -38,12 +38,29 @@ export function DiagPanel(props: { snapshot: LoomySnapshot }) {
           </span>
         </div>
         <div className="dsm-loomy-diag-row">
+          <span className="dsm-loomy-diag-label">连接与恢复策略</span>
+          <span className="dsm-loomy-diag-mono">Keep-Alive 池 (16) + 自动故障转移 + DSH 指数退避重试</span>
+        </div>
+        <div className="dsm-loomy-diag-row">
           <span className="dsm-loomy-diag-label">最近失败记录</span>
           <span className="dsm-loomy-diag-mono">
             {snapshot.recentFailures.length > 0 ? snapshot.recentFailures.join(' | ') : '无异常'}
           </span>
         </div>
       </div>
+
+      {snapshot.poolLogs && snapshot.poolLogs.length > 0 ? (
+        <section className="dsm-loomy-section">
+          <h4 className="dsm-loomy-section-title">账号池调度日志</h4>
+          <div className="dsm-loomy-log-list">
+            {snapshot.poolLogs.map((entry, i) => (
+              <div key={i}>
+                [{new Date(entry.atMs).toLocaleTimeString()}] [{entry.level.toUpperCase()}] {entry.message}
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <section className="dsm-loomy-section">
         <h4 className="dsm-loomy-section-title">运行日志</h4>

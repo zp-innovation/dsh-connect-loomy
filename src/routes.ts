@@ -11,9 +11,10 @@ import { refreshModels } from './catalog.ts'
 import { toDshEffortId } from './adapter.ts'
 import { readLogs } from './logger.ts'
 import { publicAccount, settingsNamespaceOf } from './config.ts'
+import { resetAccountHealth } from './pool.ts'
 import {
   buildSnapshot, checkinAccount, clearAccountCreditCache,
-  importDesktopIntoPool, recordFailure, runModelProbe,
+  importDesktopIntoPool, recordFailure, runModelProbe, sweepPool,
 } from './snapshot.ts'
 
 const MAX_BODY_BYTES = 1024 * 1024
@@ -166,6 +167,7 @@ export function registerRoutes(ctx: Context): void {
       const accounts = upsertAccount(cfg, account)
       await writeConfig(ctx, { accounts, activeAccountId: cfg.activeAccountId || account.id })
       clearAccountCreditCache(account.id)
+      resetAccountHealth(account.id)
       refreshDiscovery(ctx)
       sendJson(res, 200, { ok: true, account: publicAccount(account), snapshot: await buildSnapshot(ctx, { detail: true }) })
     })
@@ -201,6 +203,7 @@ export function registerRoutes(ctx: Context): void {
       const activeAccountId = accounts.some((a) => a.id === cfg.activeAccountId) ? cfg.activeAccountId : (accounts[0]?.id ?? '')
       await writeConfig(ctx, { accounts, activeAccountId })
       clearAccountCreditCache(targetId)
+      resetAccountHealth(targetId)
       refreshDiscovery(ctx)
       sendJson(res, 200, { ok: true, accounts: accounts.map(publicAccount), snapshot: await buildSnapshot(ctx, { detail: true }) })
     })
@@ -232,6 +235,7 @@ export function registerRoutes(ctx: Context): void {
         const accounts = upsertAccount(cfg, account)
         await writeConfig(ctx, { accounts, activeAccountId: account.id })
         clearAccountCreditCache(account.id)
+        resetAccountHealth(account.id)
         refreshDiscovery(ctx)
         sendJson(res, 200, { ok: true, account: publicAccount(account), snapshot: await buildSnapshot(ctx, { detail: true }) })
       } catch (error: any) {
@@ -298,7 +302,7 @@ export function registerRoutes(ctx: Context): void {
       const patch: Record<string, unknown> = {}
       if (typeof body.showComposerCredits === 'boolean') patch.showCreditsInMainUi = body.showComposerCredits
       if (body.composerDockPosition === 'dock' || body.composerDockPosition === 'composer') patch.composerDockPosition = body.composerDockPosition
-      if (typeof body.pollIntervalSec === 'number') patch.pollIntervalSec = Math.max(30, Math.round(body.pollIntervalSec))
+      if (typeof body.pollIntervalSec === 'number') patch.pollIntervalSec = Math.min(3600, Math.max(30, Math.round(body.pollIntervalSec)))
       if (typeof body.sidebarPanelEnabled === 'boolean') patch.sidebarPanelEnabled = body.sidebarPanelEnabled
       if (body.iconStyle === 'mono' || body.iconStyle === 'color') patch.iconStyle = body.iconStyle
       if (typeof body.autoCheckin === 'boolean') patch.autoCheckin = body.autoCheckin
@@ -306,6 +310,7 @@ export function registerRoutes(ctx: Context): void {
       if (typeof body.poolFailoverEnabled === 'boolean') patch.poolFailoverEnabled = body.poolFailoverEnabled
       if (Array.isArray(body.poolOrderIds)) patch.poolOrderIds = body.poolOrderIds.map(String)
       await writeConfig(ctx, patch)
+      try { ;(ctx as any).emit?.('loomy/config-updated') } catch {}
       sendJson(res, 200, await buildSnapshot(ctx))
     })
 
@@ -317,7 +322,20 @@ export function registerRoutes(ctx: Context): void {
       if (typeof body.autoClaimTasks === 'boolean') patch.autoClaimTasks = body.autoClaimTasks
       if (Array.isArray(body.poolOrderIds)) patch.poolOrderIds = body.poolOrderIds.map(String)
       await writeConfig(ctx, patch)
+      try { ;(ctx as any).emit?.('loomy/config-updated') } catch {}
       sendJson(res, 200, await buildSnapshot(ctx))
+    })
+
+    mount('/pool/sweep', 'POST', async (req, res) => {
+      const body = await readJsonBody(req)
+      const snapshot = await sweepPool(ctx, typeof body.modelId === 'string' ? body.modelId : undefined)
+      sendJson(res, 200, { ok: true, snapshot })
+    })
+
+    mount('/pool/reset', 'POST', async (req, res) => {
+      const body = await readJsonBody(req)
+      resetAccountHealth(typeof body.accountId === 'string' && body.accountId ? body.accountId : undefined)
+      sendJson(res, 200, { ok: true, snapshot: await buildSnapshot(ctx, { detail: true }) })
     })
 
     mount('/usage', 'GET', async (_req, res) => {

@@ -8,6 +8,14 @@ import { CapabilitiesPanel } from './CapabilitiesPanel.tsx'
 import { DiagPanel } from './DiagPanel.tsx'
 
 const BASE_ROUTE = '/plugins/dsh-connect-loomy'
+export const LOOMY_SYNC_EVENT = 'loomy:snapshot-updated'
+
+export function broadcastSnapshot(snap: LoomySnapshot): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.dispatchEvent(new CustomEvent(LOOMY_SYNC_EVENT, { detail: snap }))
+  } catch {}
+}
 
 export function resolveRequestUrl(logical: string): string {
   const base = typeof document !== 'undefined' ? document.baseURI : undefined
@@ -54,6 +62,8 @@ export function LoomyCard(props: {
   const [loadErr, setLoadErr] = useState<string | undefined>()
   const [toggling, setToggling] = useState(false)
   const mounted = useRef(true)
+  const reqSeq = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     mounted.current = true
@@ -68,17 +78,34 @@ export function LoomyCard(props: {
       }
       tag.textContent = LOOMY_CARD_CSS
     }
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+      abortRef.current?.abort()
+    }
+  }, [])
+
+  const applySnapshot = useCallback((snap: LoomySnapshot) => {
+    reqSeq.current += 1
+    setSnapshot(snap)
+    setLoadErr(undefined)
+    broadcastSnapshot(snap)
   }, [])
 
   const refresh = useCallback(async (detail = true) => {
+    const seq = ++reqSeq.current
+    abortRef.current?.abort()
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
+    abortRef.current = ctrl
     try {
-      const snap = await apiFetch<LoomySnapshot>(`/snapshot${detail ? '?detail=1' : ''}`)
-      if (!mounted.current) return
+      const snap = await apiFetch<LoomySnapshot>(`/snapshot${detail ? '?detail=1' : ''}`, {
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+      })
+      if (!mounted.current || seq !== reqSeq.current) return
       setSnapshot(snap)
       setLoadErr(undefined)
     } catch (e: any) {
-      if (!mounted.current) return
+      if (e?.name === 'AbortError') return
+      if (!mounted.current || seq !== reqSeq.current) return
       setLoadErr(e?.message || String(e))
     }
   }, [])
@@ -89,8 +116,30 @@ export function LoomyCard(props: {
 
   useEffect(() => {
     const sec = snapshot?.capabilities.pollIntervalSec ?? 300
-    const timer = setInterval(() => { void refresh(false) }, Math.max(30, sec) * 1000)
-    return () => clearInterval(timer)
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      void refresh(false)
+    }, Math.max(30, sec) * 1000)
+
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void refresh(true)
+      }
+    }
+    const onExternalSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<LoomySnapshot>).detail
+      if (detail && mounted.current) {
+        setSnapshot(detail)
+        setLoadErr(undefined)
+      }
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+    if (typeof window !== 'undefined') window.addEventListener(LOOMY_SYNC_EVENT, onExternalSync)
+    return () => {
+      clearInterval(timer)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+      if (typeof window !== 'undefined') window.removeEventListener(LOOMY_SYNC_EVENT, onExternalSync)
+    }
   }, [snapshot?.capabilities.pollIntervalSec, refresh])
 
   const toggleEnabled = async (enabled: boolean) => {
@@ -100,7 +149,7 @@ export function LoomyCard(props: {
         method: 'POST',
         body: JSON.stringify({ enabled }),
       })
-      if (mounted.current) setSnapshot(snap)
+      if (mounted.current) applySnapshot(snap)
     } catch (e: any) {
       if (mounted.current) setLoadErr(e?.message || String(e))
     } finally {
@@ -167,16 +216,16 @@ export function LoomyCard(props: {
       {snapshot ? (
         <>
           <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'accounts'}>
-            <AccountPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={setSnapshot} />
+            <AccountPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={applySnapshot} />
           </div>
           <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'models'}>
-            <ModelsPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={setSnapshot} />
+            <ModelsPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={applySnapshot} />
           </div>
           <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'capabilities'}>
             <CapabilitiesPanel
               snapshot={snapshot}
               apiFetch={apiFetch}
-              onUpdate={setSnapshot}
+              onUpdate={applySnapshot}
               onSidebarPanelChanged={props.onSidebarPanelChanged}
             />
           </div>
@@ -203,7 +252,7 @@ export function LoomyCard(props: {
       <PluginIcon className="dsm-loomy-page-icon" mono={iconMono} />
       <span className="dsm-loomy-page-title">接入使用 Loomy 积分与模型（dsh-connect-loomy）</span>
       <span className="dsm-loomy-page-desc">
-        在 DSH 中使用讯飞聚合 Loomy 模型：支持本机客户端一键导入、手机短信登录与多账号故障转移、每日签到/新手任务/邀请码、逐模型图片与推理强度配置，以及官方链路追踪与流式合成。
+        在 DSH 中使用讯飞聚合 Loomy 模型：支持本机客户端一键导入、手机短信登录与多账号智能故障转移、每日签到/新手任务/邀请码、逐模型图片与推理强度配置，以及 Keep-Alive 连接池与链路自愈。
       </span>
     </div>
   )

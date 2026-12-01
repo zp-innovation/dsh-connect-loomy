@@ -31,10 +31,11 @@ import { chatTracingHeaders } from "./tracing.mjs"
 import { exhausted } from "./usage.mjs"
 import { noteAuthFailure, noteSignedIn } from "./signin.mjs"
 import { jsonStreamOf, sleep, streamWhileWaiting, synthesizeStream, withoutStream } from "./stream.mjs"
+import { fuseSignals, isTimeoutError, isTransientNetworkError, sleepAbortable, transportFetch } from "./transport.mjs"
 
 const { businessCode, isAuthErrorCode, prefersTagFormat, rewriteImagesToTags } = _pure
 
-export async function chatFetch({ input, init, credential, session, usageValue }) {
+export async function chatFetch({ input, init, credential, session, usageValue, waitGraceMs = FIRST_RESPONSE_GRACE_MS }) {
   const request = input instanceof Request ? new Request(input, init) : null
   const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : (request?.url ?? "")
 
@@ -84,10 +85,11 @@ export async function chatFetch({ input, init, credential, session, usageValue }
   }
 
   // 重发与首发必须用**完全相同**的 headers / method / signal —— 只换 body。
-  // signal 在这里先定下来（不留在 fetch 参数里），否则重发会各自造一个新的超时。
+  // 融合 callerSignal 与 CHAT_TIMEOUT_MS：即使调用方传了 signal，超时兜底依然生效且在收尾释放定时器。
   const method = init?.method ?? request?.method ?? "POST"
   const callerSignal = init?.signal ?? request?.signal ?? null
-  const signal = callerSignal ?? AbortSignal.timeout(CHAT_TIMEOUT_MS)
+  const fused = fuseSignals(callerSignal, CHAT_TIMEOUT_MS)
+  const signal = fused.signal
   const target = request ? request.url : url
 
   const incoming = new Headers(request ? request.headers : init?.headers)
@@ -124,47 +126,64 @@ export async function chatFetch({ input, init, credential, session, usageValue }
     }
   }
   const sendOnce = (body) =>
-    fetch(target, { ...(init ?? {}), method, headers: incoming, body: body || undefined, signal })
+    transportFetch(target, { ...(init ?? {}), method, headers: incoming, body: body || undefined, signal })
 
-  // 连接层偶发 TLS EOF（实测 2026-11-25：同一个号一次 5 秒断连）—— 重试一次再判失败，
-  // 否则一次抖动就会被宿主记成「该模型服务暂时不可用」并让这个号休息 15 分钟。
+  // 连接层偶发 TLS EOF / socket reset（实测 2026-11-25）：在预响应阶段最多退避重试 2 次再判失败。
   const sendWithRetry = async () => {
-    try {
-      return await sendOnce(bodyText)
-    } catch (error) {
-      if (callerSignal?.aborted) throw error
-      await sleep(400)
-      return sendOnce(bodyText)
+    let attempt = 0
+    for (;;) {
+      try {
+        return await sendOnce(bodyText)
+      } catch (error) {
+        if (callerSignal?.aborted || fused.isTimedOut()) throw error
+        const canRetry = attempt < 2 && (attempt === 0 || isTransientNetworkError(error))
+        if (!canRetry) throw error
+        attempt += 1
+        const ok = await sleepAbortable(attempt === 1 ? 300 : 700, signal)
+        if (!ok) throw error
+      }
     }
+  }
+
+  const transportErrorResponse = (error) => {
+    const timedOut = fused.isTimedOut() || isTimeoutError(error)
+    const status = timedOut ? 504 : 503
+    const code = timedOut ? ERROR_CODES.upstreamTimeout : ERROR_CODES.upstreamUnavailable
+    return jsonResponse(status, {
+      error: {
+        message: `Loomy 请求失败：${error?.message ?? error}`,
+        type: "api_error",
+        code,
+        status,
+      },
+    })
   }
 
   let response
   if (streamRequested) {
     // 先等一个宽限期：早到的 4xx/5xx 仍按正常 HTTP 错误交回去（宿主照旧识别 401/429/400），
     // 迟迟没有响应头就先交出 SSE —— 否则 DSH/codex 这类客户端在等到第一个字节前就断开。
-    const pending = sendWithRetry()
-    pending.catch(() => {}) // 交给下面的 race 处理，别让 rejection 冒成 unhandled
+    const pending = sendWithRetry().finally(() => fused.dispose())
+    pending.catch(() => {}) // 交给下面的 race / streamWhileWaiting 处理，别让 rejection 冒成 unhandled
+    const grace = Math.max(100, Number(waitGraceMs) || FIRST_RESPONSE_GRACE_MS)
     const settled = await Promise.race([
       pending.then((value) => ({ response: value }), (error) => ({ error })),
-      sleep(FIRST_RESPONSE_GRACE_MS).then(() => null),
+      sleepAbortable(grace, signal).then(() => null),
     ])
     if (settled === null) return streamWhileWaiting(pending, { session, model })
     if (settled.error) {
-      if (callerSignal?.aborted) throw settled.error
-      return jsonResponse(502, {
-        error: { message: `Loomy 请求失败：${settled.error?.message ?? settled.error}`, type: "api_error" },
-      })
+      if (callerSignal?.aborted && !fused.isTimedOut()) throw settled.error
+      return transportErrorResponse(settled.error)
     }
     response = settled.response
   } else {
     try {
       response = await sendWithRetry()
     } catch (error) {
-      // 只有**调用方**主动取消才往外抛；本插件自己的超时按上游失败处理（回 502）
-      if (callerSignal?.aborted) throw error
-      return jsonResponse(502, {
-        error: { message: `Loomy 请求失败：${error?.message ?? error}`, type: "api_error" },
-      })
+      if (callerSignal?.aborted && !fused.isTimedOut()) throw error
+      return transportErrorResponse(error)
+    } finally {
+      fused.dispose()
     }
   }
 

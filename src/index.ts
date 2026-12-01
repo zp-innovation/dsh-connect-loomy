@@ -7,8 +7,10 @@ import { createLoomyAdapter } from './adapter.ts'
 import { registerRoutes } from './routes.ts'
 import { refreshModels } from './catalog.ts'
 import { log } from './logger.ts'
-import { readConfig } from './store.ts'
-import { readAccounts } from './accounts.ts'
+import { readConfig, seedConfig } from './store.ts'
+import { pickBestAccountSession } from './pool.ts'
+import { maintainPoolBackground } from './snapshot.ts'
+import { closeTransport } from './protocol.ts'
 
 export const name = LOOMY_PLUGIN_NAME
 export const inject = ['llm', 'settings']
@@ -16,6 +18,7 @@ export { Config }
 export function settingsNamespaceOf(ctx: unknown): string { return implSettingsNamespaceOf(ctx) }
 
 export function apply(ctx: Context, config: any): void {
+  seedConfig(ctx, config)
   log('apply', { version: '1.0.1', enabled: config?.enabled !== false })
   const adapter = createLoomyAdapter(ctx)
   const settingsNs = implSettingsNamespaceOf(ctx)
@@ -33,7 +36,7 @@ export function apply(ctx: Context, config: any): void {
     const cfg = await readConfig(ctx)
     if (cfg.enabled === false) return []
     const caps = capabilitiesOf(cfg)
-    const active = readAccounts(cfg).find((a) => a.id === cfg.activeAccountId) ?? readAccounts(cfg)[0]
+    const active = pickBestAccountSession(cfg)
     const models = await refreshModels(active?.session)
     const all = Object.values(models)
     const list = cfg.enabledModelIds?.length
@@ -66,14 +69,51 @@ export function apply(ctx: Context, config: any): void {
       ;(ctx as any).emit?.('llm/models-updated', LOOMY_PROVIDER)
     } catch {}
   }
-  const refresh = () => {
-    refreshModels(undefined, true)
-      .then(() => emitModelsUpdated())
-      .catch((error: any) => log('catalog refresh failed', error?.message ?? error))
+
+  let disposed = false
+  const refresh = async () => {
+    if (disposed) return
+    try {
+      const cfg = await readConfig(ctx)
+      const best = pickBestAccountSession(cfg)
+      await refreshModels(best?.session, true)
+      emitModelsUpdated()
+    } catch (error: any) {
+      log('catalog refresh failed', error?.message ?? error)
+    }
   }
-  refresh()
-  const timer = setInterval(refresh, 10 * 60_000)
-  timer.unref?.()
+  void refresh()
+
+  const catalogTimer = setInterval(() => { void refresh() }, 10 * 60_000)
+  catalogTimer.unref?.()
+
+  let maintainTimer: ReturnType<typeof setInterval> | undefined
+  let currentIntervalMs = 0
+  const scheduleMaintain = async () => {
+    if (disposed) return
+    try {
+      const cfg = await readConfig(ctx)
+      const sec = capabilitiesOf(cfg).pollIntervalSec
+      const intervalMs = Math.min(3600, Math.max(30, sec)) * 1000
+      if (maintainTimer && currentIntervalMs === intervalMs) return
+      if (maintainTimer) clearInterval(maintainTimer)
+      currentIntervalMs = intervalMs
+      maintainTimer = setInterval(() => {
+        if (!disposed) void maintainPoolBackground(ctx)
+      }, intervalMs)
+      maintainTimer.unref?.()
+    } catch {}
+  }
+  void scheduleMaintain()
+
+  const warmupTimer = setTimeout(() => {
+    if (!disposed) void maintainPoolBackground(ctx)
+  }, 1500)
+  warmupTimer.unref?.()
+
+  ctx.on('loomy/config-updated', () => {
+    void scheduleMaintain()
+  })
 
   ctx.on('loader/volatile-update', (event: any) => {
     const path = event?.path ?? event?.key ?? ''
@@ -81,15 +121,22 @@ export function apply(ctx: Context, config: any): void {
       typeof path === 'string' &&
       (path.includes('account') || path.includes('enabled') || path.includes('model') || path.includes('Effort') || path.includes('context'))
     ) {
-      refresh()
+      void refresh()
+    }
+    if (typeof path === 'string' && (path.includes('poll') || path.includes('Checkin') || path.includes('Claim'))) {
+      void scheduleMaintain()
     }
   })
 
   ctx.effect(() => () => {
-    clearInterval(timer)
+    disposed = true
+    clearTimeout(warmupTimer)
+    clearInterval(catalogTimer)
+    if (maintainTimer) clearInterval(maintainTimer)
     adapterHandle?.dispose?.()
     providerHandle?.dispose?.()
     discoveryHandle?.dispose?.()
+    void closeTransport()
     log('disposed')
   })
 }

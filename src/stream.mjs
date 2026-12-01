@@ -2,9 +2,10 @@
 // 所以插件把 stream:true 改写成 stream:false 发给上游，再把整份 chat.completion
 // 本地合成 OpenAI SSE 交回上层。客户端因此在等待期间也能收到心跳，不会因为
 // 「一直没字节」而提前断开。
-import { FIRST_RESPONSE_GRACE_MS, STREAM_HEARTBEAT_MS } from "./constants.mjs"
+import { ERROR_CODES, FIRST_RESPONSE_GRACE_MS, STREAM_HEARTBEAT_MS } from "./constants.mjs"
 import { _pure } from "./pure.mjs"
 import { noteAuthFailure, noteSignedIn } from "./signin.mjs"
+import { isTimeoutError } from "./transport.mjs"
 
 const { businessCode, isAuthErrorCode } = _pure
 
@@ -140,24 +141,37 @@ export function streamWhileWaiting(pending, { session, model }) {
   const encoder = new TextEncoder()
   const headers = new Headers(SSE_HEADERS)
   headers.set("x-loomy-stream", "waiting")
+  let beat
+  let closed = false
   const body = new ReadableStream({
     async start(controller) {
       const ping = () => {
+        if (closed) return
         try {
           controller.enqueue(encoder.encode(": keep-alive" + "\n" + "\n"))
         } catch {
-          // 客户端已断开：由下面的 await 抛错收尾
+          // 客户端已断开
         }
       }
       ping()
-      const beat = setInterval(ping, STREAM_HEARTBEAT_MS)
+      beat = setInterval(ping, STREAM_HEARTBEAT_MS)
+      beat?.unref?.()
       try {
         const response = await pending
+        if (closed) return
         if (!response.ok) {
           const text = await response.text().catch(() => "")
+          let authExpired = false
           if (response.status === 401 && noteAuthFailure(session) === "expired") {
-            headers.set("X-Magpie-Sign-In", "expired")
+            authExpired = true
           }
+          const errCode = response.status === 429
+            ? ERROR_CODES.rateLimited
+            : response.status === 504
+              ? ERROR_CODES.upstreamTimeout
+              : response.status === 503
+                ? ERROR_CODES.upstreamUnavailable
+                : undefined
           controller.enqueue(
             encoder.encode(
               sseData({
@@ -165,6 +179,8 @@ export function streamWhileWaiting(pending, { session, model }) {
                   message: "Loomy 上游返回 " + response.status + "：" + excerpt(text),
                   type: "api_error",
                   status: response.status,
+                  ...(errCode ? { code: errCode } : {}),
+                  ...(authExpired ? { signIn: "expired" } : {}),
                 },
               }),
             ),
@@ -173,9 +189,13 @@ export function streamWhileWaiting(pending, { session, model }) {
         }
         const type = (response.headers.get("content-type") ?? "").toLowerCase()
         if (!type.includes("application/json")) {
-          // 上游真的给了 SSE（将来若放行）：原样转发，不加工
-          const reader = response.body.getReader()
+          const reader = response.body?.getReader?.()
+          if (!reader) return
           for (;;) {
+            if (closed) {
+              try { await reader.cancel() } catch {}
+              break
+            }
             const { done, value } = await reader.read()
             if (done) break
             controller.enqueue(value)
@@ -185,28 +205,60 @@ export function streamWhileWaiting(pending, { session, model }) {
         const payload = await response.json().catch(() => null)
         if (!payload) {
           controller.enqueue(
-            encoder.encode(sseData({ error: { message: "Loomy 上游返回了无法解析的 JSON", type: "api_error" } })),
+            encoder.encode(sseData({ error: { message: "Loomy 上游返回了无法解析的 JSON", type: "api_error", status: 502 } })),
           )
           return
         }
-        if (isAuthErrorCode(businessCode(payload)) && noteAuthFailure(session) === "expired") {
-          headers.set("X-Magpie-Sign-In", "expired")
-        } else {
-          noteSignedIn(session)
+        if (isAuthErrorCode(businessCode(payload))) {
+          const verdict = noteAuthFailure(session)
+          controller.enqueue(
+            encoder.encode(
+              sseData({
+                error: {
+                  message: payload?.desc ?? payload?.message ?? "Loomy 登录已失效，请重新登录",
+                  type: "api_error",
+                  status: 401,
+                  ...(verdict === "expired" ? { signIn: "expired" } : {}),
+                },
+              }),
+            ),
+          )
+          return
         }
-        for (const frame of sseFramesOf(payload, model)) controller.enqueue(encoder.encode(frame))
+        noteSignedIn(session)
+        for (const frame of sseFramesOf(payload, model)) {
+          if (closed) break
+          controller.enqueue(encoder.encode(frame))
+        }
       } catch (error) {
-        controller.enqueue(
-          encoder.encode(sseData({ error: { message: "Loomy 请求失败：" + (error?.message ?? error), type: "api_error" } })),
-        )
+        if (!closed) {
+          const timedOut = isTimeoutError(error)
+          controller.enqueue(
+            encoder.encode(
+              sseData({
+                error: {
+                  message: "Loomy 请求失败：" + (error?.message ?? error),
+                  type: "api_error",
+                  status: timedOut ? 504 : 503,
+                  code: timedOut ? ERROR_CODES.upstreamTimeout : ERROR_CODES.upstreamUnavailable,
+                },
+              }),
+            ),
+          )
+        }
       } finally {
         clearInterval(beat)
-        try {
-          controller.close()
-        } catch {
-          // 已关闭
+        if (!closed) {
+          closed = true
+          try {
+            controller.close()
+          } catch {}
         }
       }
+    },
+    cancel() {
+      closed = true
+      clearInterval(beat)
     },
   })
   return new Response(body, { status: 200, headers })

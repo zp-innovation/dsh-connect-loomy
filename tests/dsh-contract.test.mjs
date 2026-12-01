@@ -375,3 +375,184 @@ test('aligns reasoning efforts, honors saved defaultEfforts, and maps off <-> no
   })) {}
   assert.deepEqual(capturedBodies[1]?.reasoning, { effort: 'none' })
 })
+
+
+test('enterprise stability: retryPolicy, sessionId ChatId tracing, CRLF SSE flush, and failover on slow/error responses', async (t) => {
+  if (!existsSync(join(appAsarNodeModules, '@deepseek-ai/schemastery/package.json'))) {
+    t.skip('DSH app.asar node_modules not present on this machine')
+    return
+  }
+
+  const hookCode = `
+    import { existsSync, readFileSync } from 'node:fs'
+    import { join } from 'node:path'
+    import { pathToFileURL } from 'node:url'
+    const base = ${JSON.stringify(appAsarNodeModules)}
+    export async function resolve(specifier, context, nextResolve) {
+      if (specifier.startsWith('@deepseek-ai/')) {
+        const pkgDir = join(base, specifier)
+        const pkgJsonPath = join(pkgDir, 'package.json')
+        if (existsSync(pkgJsonPath)) {
+          const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8'))
+          const rel = pkg.exports?.['.']?.import ?? pkg.exports?.['.']?.default ?? pkg.exports?.['.'] ?? pkg.module ?? pkg.main ?? 'lib/index.js'
+          const entry = join(pkgDir, typeof rel === 'string' ? rel : 'lib/index.js')
+          if (existsSync(entry)) {
+            return { url: pathToFileURL(entry).href, shortCircuit: true }
+          }
+        }
+      }
+      return nextResolve(specifier, context)
+    }
+  `
+  register('data:text/javascript,' + encodeURIComponent(hookCode))
+
+  const mod = await import(pathToFileURL(join(root, 'lib/index.js')).href)
+  const registeredRoutes = []
+  const adapters = []
+  let stored = {
+    enabled: true,
+    poolFailoverEnabled: true,
+    accounts: [
+      { id: 'accA', label: 'A', session: 'sess-fail-A', active: true, disabled: false, createdAt: 1 },
+      { id: 'accB', label: 'B', session: 'sess-good-B', active: true, disabled: false, createdAt: 2 },
+    ],
+    activeAccountId: 'accA',
+  }
+
+  const fakeCtx = {
+    fiber: { entry: { options: { id: 'dsh-connect-loomy', config: stored } } },
+    config: stored,
+    settings: {
+      describe: () => [{ ns: 'dsh-connect-loomy', value: stored, revision: 1 }],
+      update: async (_ns, patchObj) => { stored = { ...stored, ...patchObj } },
+    },
+    llm: {
+      registerAdapter: (providers, adapter) => { adapters.push({ providers, adapter }); return { dispose() {} } },
+      registerConfigurableProviders: () => ({ dispose() {} }),
+      registerModelDiscovery: () => ({ dispose() {} }),
+    },
+    inject: (deps, cb) => {
+      if (deps.includes('webServer')) {
+        cb({ webServer: { register: (entry) => { registeredRoutes.push(entry); return () => {} } } })
+      }
+    },
+    on: () => {},
+    effect: () => {},
+  }
+
+  mod.apply(fakeCtx, stored)
+  const adapter = adapters[0].adapter
+
+  // 1. Retry policy check
+  const policy = adapter.providerRetryPolicy('loomy')
+  assert.equal(policy.mode, 'normal')
+  assert.ok(policy.retryableCodes.includes('EMPTY_RESPONSE'))
+  assert.ok(policy.retryableCodes.includes('SERVER'))
+  assert.ok(policy.retryableCodes.includes('TIMEOUT'))
+  assert.ok(policy.retryableCodes.includes('TRANSPORT'))
+
+  // 2. Multi-account failover when Account A returns 503 and Account B returns CRLF SSE without trailing blank line
+  const origFetch = globalThis.fetch
+  const seenAuth = []
+  const seenChatIds = []
+  const seenSessionHeaders = []
+  globalThis.fetch = async (url, init) => {
+    const u = String(url)
+    const h = new Headers(init?.headers)
+    if (u.includes('/chat/completions')) {
+      seenAuth.push(h.get('token'))
+      seenChatIds.push(h.get('ChatId'))
+      seenSessionHeaders.push(h.get('x-loomy-session'))
+      if (h.get('token') === 'sess-fail-A') {
+        return new Response(JSON.stringify({ error: { message: 'no_provider_error' } }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      // Return raw CRLF SSE without trailing \n\n to verify EOF flush + CRLF normalization
+      const crlfSse =
+        'data: {"choices":[{"delta":{"content":"hello "}}]}\r\n\r\n' +
+        'data: {"choices":[{"delta":{"content":"world"},"finish_reason":"stop"}]}\r\n\r\n' +
+        'data: [DONE]'
+      return new Response(crlfSse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+    if (u.includes('/points/balance')) {
+      return new Response(JSON.stringify({ code: '000000', data: { balance: 1000, dailyBalance: 500, availableBalance: 1500 } }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ code: '000000', data: {} }), { status: 200 })
+  }
+  t.after(() => { globalThis.fetch = origFetch })
+
+  const chunks = []
+  for await (const c of adapter.stream({
+    provider: 'loomy',
+    model: 'spark-x',
+    sessionId: 'dsh-session-xyz',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
+  })) {
+    chunks.push(c)
+  }
+  assert.deepEqual(seenAuth, ['sess-fail-A', 'sess-good-B'])
+  assert.equal(seenChatIds[0], seenChatIds[1])
+  assert.match(String(seenChatIds[0]), /^chat-/)
+  assert.equal(seenSessionHeaders[0], null)
+  const textOut = chunks.filter((c) => c.type === 'text-delta').map((c) => c.text).join('')
+  assert.equal(textOut, 'hello world')
+  assert.equal(chunks.at(-1)?.type, 'finish')
+  assert.equal(chunks.at(-1)?.reason?.kind, 'stop')
+
+  // 3. Truncated stream without [DONE] or finish_reason throws LlmError with TRANSPORT
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/chat/completions')) {
+      return new Response('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }
+    return new Response(JSON.stringify({ code: '000000', data: {} }), { status: 200 })
+  }
+  await assert.rejects(
+    async () => {
+      for await (const _c of adapter.stream({
+        provider: 'loomy',
+        model: 'spark-x',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
+      })) {}
+    },
+    (err) => err?.code === 'TRANSPORT',
+  )
+
+  // 4. Real context overflow (>2M chars or structured context_length_exceeded) maps to CONTEXT_WINDOW_EXCEEDED
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/chat/completions')) {
+      return new Response(JSON.stringify({ error: { message: 'context_length_exceeded' } }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    return new Response(JSON.stringify({ code: '000000', data: {} }), { status: 200 })
+  }
+  await assert.rejects(
+    async () => {
+      for await (const _c of adapter.stream({
+        provider: 'loomy',
+        model: 'spark-x',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
+      })) {}
+    },
+    (err) => err?.code === 'CONTEXT_WINDOW_EXCEEDED',
+  )
+
+  // 5. Pool sweep & reset routes work
+  const resetRoute = registeredRoutes.find((r) => r.path === '/plugins/dsh-connect-loomy/pool/reset')
+  const sweepRoute = registeredRoutes.find((r) => r.path === '/plugins/dsh-connect-loomy/pool/sweep')
+  assert.ok(resetRoute && sweepRoute)
+  let rBody = ''
+  let rStatus = 0
+  await resetRoute.handler(
+    Object.assign(Readable.from([JSON.stringify({})]), { method: 'POST', url: '/plugins/dsh-connect-loomy/pool/reset' }),
+    Object.assign(new Writable({ write(c, _e, cb) { rBody += c.toString(); cb() } }), { writeHead: (s) => { rStatus = s } }),
+  )
+  assert.equal(rStatus, 200)
+  assert.equal(JSON.parse(rBody).ok, true)
+})

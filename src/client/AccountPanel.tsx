@@ -1,6 +1,16 @@
 import React, { useEffect, useState } from 'react'
 import type { LoomySnapshot } from '../types.ts'
 
+function healthBadge(health?: string): { text: string; cls: string } {
+  switch (health) {
+    case 'cooling': return { text: '冷却中', cls: 'dsm-loomy-badge dsm-loomy-badge-amber' }
+    case 'out-of-credit': return { text: '积分不足', cls: 'dsm-loomy-badge dsm-loomy-badge-red' }
+    case 'rejected': return { text: '需重登', cls: 'dsm-loomy-badge dsm-loomy-badge-red' }
+    case 'disabled': return { text: '已停用', cls: 'dsm-loomy-badge dsm-loomy-badge-gray' }
+    default: return { text: '健康', cls: 'dsm-loomy-badge dsm-loomy-badge-green' }
+  }
+}
+
 function formatReset(iso?: string): string {
   if (!iso) return '次日 00:05'
   try {
@@ -473,37 +483,77 @@ export function AccountPanel(props: {
       <section className="dsm-loomy-section">
         <div className="dsm-loomy-section-head">
           <h4 className="dsm-loomy-section-title">多账号故障转移池</h4>
-          <button
-            type="button"
-            className="dsm-loomy-btn dsm-loomy-btn-primary dsm-loomy-btn-sm"
-            disabled={!!busy}
-            onClick={() =>
-              runAction('save-pool', async () => {
-                const snap = await apiFetch<LoomySnapshot>('/pool/save', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    poolFailoverEnabled: poolEnabled,
-                    autoCheckin,
-                    autoClaimTasks: autoClaim,
-                    poolOrderIds: poolOrder,
-                  }),
+          <div className="dsm-loomy-row">
+            <button
+              type="button"
+              className="dsm-loomy-btn dsm-loomy-btn-outline dsm-loomy-btn-sm"
+              disabled={!!busy || snapshot.accounts.length === 0}
+              onClick={() =>
+                runAction('sweep-pool', async () => {
+                  const res = await apiFetch<{ snapshot: LoomySnapshot }>('/pool/sweep', {
+                    method: 'POST',
+                    body: '{}',
+                  })
+                  if (res.snapshot) onUpdate(res.snapshot)
+                  setNotice('账号池巡检完成')
                 })
-                onUpdate(snap)
-                setNotice('账号池配置已保存')
-              })
-            }
-          >
-            保存配置
-          </button>
+              }
+            >
+              {busy === 'sweep-pool' ? '巡检中…' : '巡检账号池'}
+            </button>
+            <button
+              type="button"
+              className="dsm-loomy-btn dsm-loomy-btn-outline dsm-loomy-btn-sm"
+              disabled={!!busy || snapshot.accounts.length === 0}
+              onClick={() =>
+                runAction('reset-pool', async () => {
+                  const res = await apiFetch<{ snapshot: LoomySnapshot }>('/pool/reset', {
+                    method: 'POST',
+                    body: '{}',
+                  })
+                  if (res.snapshot) onUpdate(res.snapshot)
+                  setNotice('已重置全部账号冷却状态')
+                })
+              }
+            >
+              重置冷却
+            </button>
+            <button
+              type="button"
+              className="dsm-loomy-btn dsm-loomy-btn-primary dsm-loomy-btn-sm"
+              disabled={!!busy}
+              onClick={() =>
+                runAction('save-pool', async () => {
+                  const snap = await apiFetch<LoomySnapshot>('/pool/save', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      poolFailoverEnabled: poolEnabled,
+                      autoCheckin,
+                      autoClaimTasks: autoClaim,
+                      poolOrderIds: poolOrder,
+                    }),
+                  })
+                  onUpdate(snap)
+                  setNotice('账号池配置已保存')
+                })
+              }
+            >
+              保存配置
+            </button>
+          </div>
         </div>
 
         <label className="dsm-loomy-pref">
           <input type="checkbox" checked={poolEnabled} onChange={(e) => setPoolEnabled(e.target.checked)} />
-          <span>启用多账号故障转移（当前账号限流、余额不足或 401/503 时自动切换下一可用账号）</span>
+          <span>启用多账号故障转移（限流、余额不足、503/504 或疑似 401 时自动无感切换下一可用账号）</span>
         </label>
         <label className="dsm-loomy-pref">
           <input type="checkbox" checked={autoCheckin} onChange={(e) => setAutoCheckin(e.target.checked)} />
-          <span>自动执行每日签到</span>
+          <span>后台自动执行每日签到（按北京时间每日周期触发）</span>
+        </label>
+        <label className="dsm-loomy-pref">
+          <input type="checkbox" checked={autoClaim} onChange={(e) => setAutoClaim(e.target.checked)} />
+          <span>自动领取可完成的新手任务积分</span>
         </label>
 
         {snapshot.accounts.length > 0 ? (
@@ -511,6 +561,7 @@ export function AccountPanel(props: {
             <thead>
               <tr>
                 <th>账号</th>
+                <th>状态</th>
                 <th>来源</th>
                 <th>总积分</th>
                 <th>今日签到</th>
@@ -518,12 +569,15 @@ export function AccountPanel(props: {
               </tr>
             </thead>
             <tbody>
-              {snapshot.accounts.map((acc) => (
+              {snapshot.accounts.map((acc) => {
+                const badge = healthBadge(acc.health)
+                return (
                 <tr key={acc.id}>
                   <td>
                     <strong>{acc.label || acc.maskedPhone || acc.id}</strong>
                     {acc.current ? ' · 当前' : ''}
                   </td>
+                  <td><span className={badge.cls}>{badge.text}</span></td>
                   <td>{acc.source || 'session'}</td>
                   <td>{acc.credits ? acc.credits.total.toLocaleString() : '—'}</td>
                   <td>{acc.lastCheckinDate === snapshot.checkin?.cycleDate ? '已签' : '未签'}</td>
@@ -546,7 +600,8 @@ export function AccountPanel(props: {
                     </div>
                   </td>
                 </tr>
-              ))}
+                )
+              })}
             </tbody>
           </table>
         ) : null}
