@@ -619,4 +619,33 @@ test('enterprise stability: retryPolicy, sessionId ChatId tracing, CRLF SSE flus
   const fastSnap = JSON.parse(fastBody)
   assert.equal(fastSnap.credits?.total, 1500)
 
+  // 8. POST /checkin with { all: true } checks in all enabled accounts
+  const checkinRoute = registeredRoutes.find((r) => r.path === '/plugins/dsh-connect-loomy/checkin')
+  assert.ok(checkinRoute)
+  globalThis.fetch = async (url) => {
+    const u = String(url)
+    if (u.includes('/points/first-login')) {
+      return new Response(JSON.stringify({ code: '000000', data: { alreadyProcessed: false, dailyQuota: 5000 } }), { status: 200 })
+    }
+    if (u.includes('/points/balance')) {
+      return new Response(JSON.stringify({ code: '000000', data: { balance: 1000, dailyBalance: 5000, availableBalance: 6000 } }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ code: '000000', data: {} }), { status: 200 })
+  }
+  let cBody = ''
+  let cStatus = 0
+  await checkinRoute.handler(
+    Object.assign(Readable.from([JSON.stringify({ all: true })]), {
+      method: 'POST',
+      url: '/plugins/dsh-connect-loomy/checkin',
+    }),
+    Object.assign(new Writable({ write(c, _e, cb) { cBody += c.toString(); cb() } }), {
+      writeHead: (s) => { cStatus = s },
+    }),
+  )
+  assert.equal(cStatus, 200)
+  const cJson = JSON.parse(cBody)
+  assert.equal(cJson.ok, true)
+  assert.equal(cJson.summary?.claimed, 2)
+
 })

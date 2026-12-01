@@ -6,6 +6,7 @@ import { AccountPanel } from './AccountPanel.tsx'
 import { ModelsPanel } from './ModelsPanel.tsx'
 import { CapabilitiesPanel } from './CapabilitiesPanel.tsx'
 import { DiagPanel } from './DiagPanel.tsx'
+import { TasksPanel } from './TasksPanel.tsx'
 
 const BASE_ROUTE = '/plugins/dsh-connect-loomy'
 const SNAPSHOT_CACHE_KEY = 'dsh-connect-loomy/snapshot-cache/v1'
@@ -114,7 +115,7 @@ export function LoomyCard(props: {
   backToConversation?: () => void
   onSidebarPanelChanged?: (enabled: boolean) => void
 }) {
-  const [panel, setPanel] = useState<'accounts' | 'models' | 'capabilities' | 'diag'>('accounts')
+  const [panel, setPanel] = useState<'accounts' | 'models' | 'capabilities' | 'diag' | 'tasks'>('accounts')
   const [snapshot, setSnapshot] = useState<LoomySnapshot | undefined>(() => readCachedSnapshot())
   const [loadErr, setLoadErr] = useState<string | undefined>()
   const [toggling, setToggling] = useState(false)
@@ -279,6 +280,7 @@ export function LoomyCard(props: {
             ['models', `模型 (${snapshot?.models.length ?? 0})`],
             ['capabilities', '界面与能力'],
             ['diag', '诊断'],
+            ['tasks', '签到任务'],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -317,6 +319,9 @@ export function LoomyCard(props: {
           </div>
           <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'diag'}>
             <DiagPanel snapshot={snapshot} />
+          </div>
+          <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'tasks'}>
+            <TasksPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={applyMutationSnapshot} />
           </div>
         </>
       ) : null}

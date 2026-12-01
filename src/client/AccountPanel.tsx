@@ -133,7 +133,6 @@ export function AccountPanel(props: {
   const [smsCode, setSmsCode] = useState('')
   const [msgid, setMsgid] = useState('')
   const [sessionInput, setSessionInput] = useState('')
-  const [inviteInput, setInviteInput] = useState('')
   const [busy, setBusy] = useState<string | undefined>()
   const [err, setErr] = useState<string | undefined>()
   const [notice, setNotice] = useState<string | undefined>()
@@ -143,7 +142,6 @@ export function AccountPanel(props: {
   const triggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
   const popoverRef = useRef<HTMLDivElement | null>(null)
 
-  const activeAccount = snapshot.accounts.find((a) => a.current) ?? snapshot.accounts[0]
   const poolEnabled = snapshot.capabilities.poolFailoverEnabled
   const prioritizeExpiring = snapshot.capabilities.prioritizeExpiring === true
   const autoCheckin = snapshot.capabilities.autoCheckin
@@ -774,122 +772,6 @@ export function AccountPanel(props: {
           </div>
         </div>,
         document.body,
-      ) : null}
-
-      {activeAccount ? (
-        <section className="dsm-loomy-section">
-          <div className="dsm-loomy-section-head">
-            <h4 className="dsm-loomy-section-title">签到任务与邀请奖励</h4>
-            <div className="dsm-loomy-row">
-              {snapshot.checkin?.onboarding?.pending.length ? (
-                <button
-                  type="button"
-                  className="dsm-loomy-btn dsm-loomy-btn-outline dsm-loomy-btn-sm"
-                  disabled={!!busy}
-                  onClick={() =>
-                    runAction('claim-tasks', async () => {
-                      const res = await apiFetch<{ snapshot: LoomySnapshot }>('/tasks/claim', {
-                        method: 'POST',
-                        body: '{}',
-                      })
-                      if (res.snapshot) onUpdate(res.snapshot)
-                      return '新手任务已尝试全部领取'
-                    })
-                  }
-                >
-                  领取全部任务
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className="dsm-loomy-btn dsm-loomy-btn-primary dsm-loomy-btn-sm"
-                disabled={!!busy}
-                onClick={() =>
-                  runAction('checkin', async () => {
-                    const res = await apiFetch<{ message: string; snapshot: LoomySnapshot }>('/checkin', {
-                      method: 'POST',
-                      body: JSON.stringify({ id: activeAccount.id, tasks: true }),
-                    })
-                    if (res.snapshot) onUpdate(res.snapshot)
-                    return res.message
-                  })
-                }
-              >
-                {snapshot.checkin?.todayCheckedIn ? '今日已签到' : '立即每日签到'}
-              </button>
-            </div>
-          </div>
-
-          <div className="dsm-loomy-row">
-            <span className={snapshot.checkin?.todayCheckedIn ? 'dsm-loomy-badge dsm-loomy-badge-green' : 'dsm-loomy-badge dsm-loomy-badge-amber'}>
-              {snapshot.checkin?.todayCheckedIn ? '今日已签到' : '今日未签到'}
-            </span>
-            {snapshot.checkin?.activated !== undefined ? (
-              <span className={snapshot.checkin.activated ? 'dsm-loomy-badge dsm-loomy-badge-blue' : 'dsm-loomy-badge dsm-loomy-badge-gray'}>
-                {snapshot.checkin.activated ? '已绑定邀请' : '未绑定邀请码'}
-              </span>
-            ) : null}
-            {snapshot.checkin?.onboarding ? (
-              <span className="dsm-loomy-sub">
-                新手任务已得 {formatNum(snapshot.checkin.onboarding.earned)} / {formatNum(snapshot.checkin.onboarding.total)}
-              </span>
-            ) : null}
-          </div>
-
-          {snapshot.checkin?.onboarding?.pending.length ? (
-            <div className="dsm-loomy-row">
-              {snapshot.checkin.onboarding.pending.map((task) => (
-                <button
-                  key={task.key}
-                  type="button"
-                  className="dsm-loomy-btn dsm-loomy-btn-outline dsm-loomy-btn-sm"
-                  disabled={!!busy}
-                  onClick={() =>
-                    runAction('task-' + task.key, async () => {
-                      const res = await apiFetch<{ snapshot: LoomySnapshot }>('/tasks/claim', {
-                        method: 'POST',
-                        body: JSON.stringify({ key: task.key }),
-                      })
-                      if (res.snapshot) onUpdate(res.snapshot)
-                      return `已领取任务：${task.title}`
-                    })
-                  }
-                >
-                  领取 {task.title} (+{task.points})
-                </button>
-              ))}
-            </div>
-          ) : null}
-
-          <div className="dsm-loomy-row">
-            <input
-              type="text"
-              className="dsm-loomy-input"
-              style={{ maxWidth: 200 }}
-              placeholder="输入 6 位邀请码绑定"
-              value={inviteInput}
-              onChange={(e) => setInviteInput(e.target.value)}
-            />
-            <button
-              type="button"
-              className="dsm-loomy-btn dsm-loomy-btn-outline dsm-loomy-btn-sm"
-              disabled={!!busy || !inviteInput.trim()}
-              onClick={() =>
-                runAction('bind-invite', async () => {
-                  const res = await apiFetch<{ message?: string; snapshot: LoomySnapshot }>('/invite/bind', {
-                    method: 'POST',
-                    body: JSON.stringify({ inviteCode: inviteInput.trim() }),
-                  })
-                  if (res.snapshot) onUpdate(res.snapshot)
-                  setInviteInput('')
-                  return res.message || '邀请码已绑定'
-                })
-              }
-            >
-              绑定邀请码
-            </button>
-          </div>
-        </section>
       ) : null}
 
       {snapshot.desktopCandidates.length > 0 ? (
