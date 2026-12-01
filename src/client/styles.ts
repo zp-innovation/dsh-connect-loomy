@@ -179,4 +179,22 @@ export const LOOMY_CARD_CSS = `
 .dsm-loomy-composer-total{font-size:11px;color:var(--dsw-alias-label-tertiary,#888);margin-bottom:6px;font-variant-numeric:tabular-nums}
 .dsm-loomy-composer-sub{font-size:10px;color:var(--dsw-alias-label-tertiary,#888);line-height:14px}
 
+.dsm-loomy-pop-batches{display:flex;flex-direction:column;gap:4px}
+.dsm-loomy-pop-batch-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dsm-loomy-pop-batch-exp{font-variant-numeric:tabular-nums;color:var(--dsw-alias-state-warn-primary,#f59e0b);white-space:nowrap}
+.dsm-loomy-pop-batch-urgent{color:var(--dsw-alias-state-error-primary,#ef4444)}
+.dsm-loomy-exp-queue{margin-top:10px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.16));display:flex;flex-direction:column;gap:6px}
+.dsm-loomy-exp-queue-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px}
+.dsm-loomy-exp-queue-title{font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dsm-loomy-exp-queue-hint{font-size:11px;color:var(--dsw-alias-label-tertiary,#8f95a3)}
+.dsm-loomy-exp-queue-list{display:flex;flex-direction:column;gap:4px}
+.dsm-loomy-exp-queue-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 10px;border-radius:7px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.16));background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.06));font-size:12px;line-height:18px}
+.dsm-loomy-exp-queue-row-first{border-color:rgba(245,158,11,.36);background:rgba(245,158,11,.07)}
+.dsm-loomy-exp-queue-left{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.dsm-loomy-exp-queue-right{display:flex;align-items:center;gap:8px;flex:none}
+.dsm-loomy-exp-queue-time{font-variant-numeric:tabular-nums;font-weight:600}
+.dsm-loomy-exp-queue-time-urgent{color:var(--dsw-alias-state-error-primary,#ef4444)}
+.dsm-loomy-exp-queue-time-warn{color:var(--dsw-alias-state-warn-primary,#f59e0b)}
+.dsm-loomy-exp-queue-amount{font-variant-numeric:tabular-nums;font-weight:700;color:var(--dsw-alias-label-primary,#e6e6e6)}
+
 `;

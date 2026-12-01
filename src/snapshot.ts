@@ -16,6 +16,7 @@ import {
   resetAccountHealth,
   runWithConcurrency,
   syncAccountCreditHealth,
+  syncAccountCreditMeta,
 } from './pool.ts'
 import { readLogs, log } from './logger.ts'
 import type { LoomyAccount, LoomyDesktopCandidate, LoomyModelProbeResult, LoomyOnboardingSnapshot, LoomyPublicModel, LoomySnapshot } from './types.ts'
@@ -24,8 +25,8 @@ export { orderedAccountsForPool }
 
 const probeStore = new Map<string, LoomyModelProbeResult>()
 const failureHistory: string[] = []
-const accountCreditCache = new Map<string, { atMs: number; credits?: { total: number; daily: number; permanent: number; dailyQuota?: number; dailyResetAt?: string }; error?: string }>()
-const inFlightCreditReads = new Map<string, Promise<{ credits?: { total: number; daily: number; permanent: number; dailyQuota?: number; dailyResetAt?: string }; error?: string }>>()
+const accountCreditCache = new Map<string, { atMs: number; credits?: { total: number; daily: number; permanent: number; dailyQuota?: number; dailyResetAt?: string; expiringSoon?: number; nearestExpiryMs?: number; batches?: Array<{ name: string; remain: number; expireAt: number }> }; error?: string }>()
+const inFlightCreditReads = new Map<string, Promise<{ credits?: { total: number; daily: number; permanent: number; dailyQuota?: number; dailyResetAt?: string; expiringSoon?: number; nearestExpiryMs?: number; batches?: Array<{ name: string; remain: number; expireAt: number }> }; error?: string }>>()
 let inFlightBackground: Promise<void> | undefined
 let lastAutoCheckinCycle = ''
 
@@ -112,7 +113,16 @@ async function readAccountCreditsOnce(
   ctx?: Context,
   force = false,
 ): Promise<{
-  credits?: { total: number; daily: number; permanent: number; dailyQuota?: number; dailyResetAt?: string }
+  credits?: {
+    total: number
+    daily: number
+    permanent: number
+    dailyQuota?: number
+    dailyResetAt?: string
+    expiringSoon?: number
+    nearestExpiryMs?: number
+    batches?: Array<{ name: string; remain: number; expireAt: number }>
+  }
   error?: string
 }> {
   const cached = accountCreditCache.get(account.id)
@@ -156,15 +166,26 @@ async function readAccountCreditsOnce(
       const dailyQuota = remembered?.dailyQuota
         ?? (usageVal?._quota?.known ? usageVal._quota.value : undefined)
         ?? (_pure.quotaCoversCycle(account.dailyCycleDate, Date.now()) ? account.dailyQuota : undefined)
+      const daily = Number(pools.daily ?? 0)
+      const dailyResetAt = _pure.beijingResetAt(cycleDate, Date.now())
+      const resetMs = Date.parse(dailyResetAt)
+      const nearestExpiryMs = daily > 0 && Number.isFinite(resetMs) ? resetMs : undefined
+      const batches = daily > 0 && nearestExpiryMs
+        ? [{ name: '今日赠送积分', remain: daily, expireAt: nearestExpiryMs }]
+        : []
       const credits = {
         total: Number(pools.total ?? 0),
-        daily: Number(pools.daily ?? 0),
+        daily,
         permanent: Number(pools.permanent ?? 0),
         ...(typeof dailyQuota === 'number' && dailyQuota > 0 ? { dailyQuota } : {}),
-        dailyResetAt: _pure.beijingResetAt(cycleDate, Date.now()),
+        dailyResetAt,
+        expiringSoon: daily,
+        ...(nearestExpiryMs ? { nearestExpiryMs } : {}),
+        batches,
       }
       accountCreditCache.set(account.id, { atMs: Date.now(), credits })
       syncAccountCreditHealth(account.id, credits.total)
+      syncAccountCreditMeta(account.id, { daily, total: credits.total, nearestExpiryMs })
       return { credits }
     } catch (e: any) {
       const msg = e?.message || String(e)

@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { LoomySnapshot } from '../types.ts'
+import type { LoomyExpiringBatch, LoomySnapshot } from '../types.ts'
 
 function formatNum(n?: number | null): string {
   if (typeof n !== 'number' || !Number.isFinite(n)) return '0'
@@ -12,6 +12,56 @@ function formatReset(iso?: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return '次日 00:05'
   return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+}
+
+function formatShortClock(ms: number): string {
+  const d = new Date(ms)
+  if (Number.isNaN(d.getTime())) return ''
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}/${dd} ${hh}:${mi}`
+}
+
+function formatExpiryFull(ms?: number): string {
+  if (!ms || !Number.isFinite(ms)) return '未知'
+  const d = new Date(ms)
+  if (Number.isNaN(d.getTime())) return '未知'
+  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+}
+
+function formatExpiryCountdown(ms: number, nowMs = Date.now()): string {
+  const diff = ms - nowMs
+  if (diff <= 0) return '已到期'
+  if (diff < 60_000) return '即将到期'
+  const mins = Math.round(diff / 60_000)
+  if (mins < 60) return `${mins}分钟后到期`
+  const hours = diff / 3_600_000
+  if (hours < 24) return `${Math.max(1, Math.round(hours))}小时后到期`
+  const days = Math.max(1, Math.round(hours / 24))
+  return `${days}天后到期`
+}
+
+function resolveAccountExpiry(
+  acc: LoomySnapshot['accounts'][number],
+  fallbackCredits?: LoomySnapshot['credits'],
+): {
+  credits?: LoomySnapshot['credits'] | NonNullable<LoomySnapshot['accounts'][number]['credits']>
+  expiringSoon: number
+  nearestExpiryMs?: number
+  batches: LoomyExpiringBatch[]
+} {
+  const c = acc.credits ?? (acc.current ? fallbackCredits : undefined)
+  if (!c) return { credits: undefined, expiringSoon: 0, nearestExpiryMs: undefined, batches: [] }
+  const daily = typeof c.daily === 'number' ? c.daily : 0
+  const fallbackResetMs = c.dailyResetAt ? Date.parse(c.dailyResetAt) : NaN
+  const nearestExpiryMs = c.nearestExpiryMs ?? (daily > 0 && Number.isFinite(fallbackResetMs) ? fallbackResetMs : undefined)
+  const expiringSoon = typeof c.expiringSoon === 'number' ? c.expiringSoon : daily
+  const batches: LoomyExpiringBatch[] = Array.isArray(c.batches) && c.batches.length > 0
+    ? c.batches
+    : (daily > 0 && nearestExpiryMs ? [{ name: '今日赠送积分', remain: daily, expireAt: nearestExpiryMs }] : [])
+  return { credits: c, expiringSoon, nearestExpiryMs, batches }
 }
 
 function poolBadgeOf(
@@ -87,6 +137,7 @@ export function AccountPanel(props: {
   const [busy, setBusy] = useState<string | undefined>()
   const [err, setErr] = useState<string | undefined>()
   const [notice, setNotice] = useState<string | undefined>()
+  const [showAllExpiryQueue, setShowAllExpiryQueue] = useState(false)
   const [openCreditsId, setOpenCreditsId] = useState<string | null>(null)
   const [popoverPos, setPopoverPos] = useState<{ left: number; top: number } | null>(null)
   const triggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
@@ -94,21 +145,56 @@ export function AccountPanel(props: {
 
   const activeAccount = snapshot.accounts.find((a) => a.current) ?? snapshot.accounts[0]
   const poolEnabled = snapshot.capabilities.poolFailoverEnabled
+  const prioritizeExpiring = snapshot.capabilities.prioritizeExpiring === true
   const autoCheckin = snapshot.capabilities.autoCheckin
   const autoClaim = snapshot.capabilities.autoClaimTasks
   const poolOrder = snapshot.accounts.map((a) => a.id)
+  const nowMs = Date.now()
 
-  const totalAvailableCredits = snapshot.accounts.reduce((sum, acc) => {
-    const val = acc.credits?.total ?? (acc.current ? snapshot.credits?.total : undefined)
-    return sum + (typeof val === 'number' && Number.isFinite(val) ? val : 0)
-  }, 0)
+  let totalAvailableCredits = 0
+  let totalExpiringSoon = 0
+  const expiringQueue: Array<{
+    key: string
+    accountId: string
+    accountName: string
+    current: boolean
+    name: string
+    remain: number
+    expireAt: number
+  }> = []
+  const expiringAccSet = new Set<string>()
+
+  for (const acc of snapshot.accounts) {
+    const info = resolveAccountExpiry(acc, snapshot.credits)
+    if (info.credits && typeof info.credits.total === 'number') {
+      totalAvailableCredits += info.credits.total
+    }
+    if (acc.disabled || (info.credits && info.credits.total <= 0)) continue
+    if (info.expiringSoon > 0) totalExpiringSoon += info.expiringSoon
+    for (let bi = 0; bi < info.batches.length; bi++) {
+      const b = info.batches[bi]!
+      if (b.remain <= 0 || !b.expireAt || b.expireAt <= nowMs) continue
+      expiringAccSet.add(acc.id)
+      expiringQueue.push({
+        key: `${acc.id}:${bi}:${b.expireAt}`,
+        accountId: acc.id,
+        accountName: acc.label || acc.maskedPhone || acc.phone || acc.id,
+        current: acc.current,
+        name: b.name,
+        remain: b.remain,
+        expireAt: b.expireAt,
+      })
+    }
+  }
+  expiringQueue.sort((a, b) => (a.expireAt !== b.expireAt ? a.expireAt - b.expireAt : b.remain - a.remain))
+  const earliestAccountId = expiringQueue[0]?.accountId
+  const distinctExpiringAccounts = expiringAccSet.size
 
   const openAcc = openCreditsId
     ? snapshot.accounts.find((a) => a.id === openCreditsId)
     : undefined
-  const openCredits = openAcc
-    ? (openAcc.credits ?? (openAcc.current ? snapshot.credits : undefined))
-    : undefined
+  const openInfo = openAcc ? resolveAccountExpiry(openAcc, snapshot.credits) : undefined
+  const openCredits = openInfo?.credits
 
   useEffect(() => {
     if (!openCreditsId) return
@@ -138,7 +224,7 @@ export function AccountPanel(props: {
       if (!trigger) return
       const r = trigger.getBoundingClientRect()
       const w = pop?.offsetWidth ?? 300
-      const h = pop?.offsetHeight ?? 210
+      const h = pop?.offsetHeight ?? 240
       const left = Math.min(Math.max(r.right - w, 12), window.innerWidth - w - 12)
       const top = r.bottom + 6 + h <= window.innerHeight - 12
         ? r.bottom + 6
@@ -152,7 +238,7 @@ export function AccountPanel(props: {
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
-  }, [openCreditsId, openCredits?.total])
+  }, [openCreditsId, openCredits?.total, openInfo?.batches.length])
 
   const runAction = async (key: string, fn: () => Promise<string | void>) => {
     setBusy(key)
@@ -188,6 +274,28 @@ export function AccountPanel(props: {
     void savePoolPatch({ poolOrderIds: next }, '账号池优先级已更新')
   }
 
+  const sortPoolByExpiry = () => {
+    const infoById = new Map(snapshot.accounts.map((a) => [a.id, resolveAccountExpiry(a, snapshot.credits)]))
+    const sorted = [...snapshot.accounts]
+      .sort((a, b) => {
+        if (a.disabled !== b.disabled) return a.disabled ? 1 : -1
+        const ia = infoById.get(a.id)
+        const ib = infoById.get(b.id)
+        const aTotal = ia?.credits?.total ?? 0
+        const bTotal = ib?.credits?.total ?? 0
+        if ((aTotal <= 0) !== (bTotal <= 0)) return aTotal <= 0 ? 1 : -1
+        const aExp = ia && ia.expiringSoon > 0 && ia.nearestExpiryMs ? ia.nearestExpiryMs : Number.MAX_SAFE_INTEGER
+        const bExp = ib && ib.expiringSoon > 0 && ib.nearestExpiryMs ? ib.nearestExpiryMs : Number.MAX_SAFE_INTEGER
+        if (aExp !== bExp) return aExp - bExp
+        const aSoon = ia?.expiringSoon ?? 0
+        const bSoon = ib?.expiringSoon ?? 0
+        if (aSoon !== bSoon) return bSoon - aSoon
+        return bTotal - aTotal
+      })
+      .map((a) => a.id)
+    void savePoolPatch({ poolOrderIds: sorted }, '已按先到期时间重排账号池顺序')
+  }
+
   return (
     <div className="dsm-loomy-panel-stack">
       {err ? <p className="dsm-loomy-error" role="alert">{err}</p> : null}
@@ -198,12 +306,41 @@ export function AccountPanel(props: {
           <div className="dsm-loomy-acc-summary">
             <h4 className="dsm-loomy-section-title">账号与积分</h4>
             {snapshot.accounts.length > 0 ? (
-              <span className="dsm-loomy-acc-total">
-                共 {snapshot.accounts.length} 个账号 · 合计可用 {formatNum(totalAvailableCredits)} 积分
-              </span>
+              <>
+                <span className="dsm-loomy-acc-total">
+                  共 {snapshot.accounts.length} 个账号 · 合计可用 {formatNum(totalAvailableCredits)} 积分
+                </span>
+                {totalExpiringSoon > 0 ? (
+                  <span className="dsm-loomy-badge dsm-loomy-badge-amber">
+                    今日到期 {formatNum(totalExpiringSoon)}
+                  </span>
+                ) : null}
+                {expiringQueue[0] ? (
+                  <span
+                    className={
+                      expiringQueue[0].expireAt - nowMs <= 86_400_000
+                        ? 'dsm-loomy-badge dsm-loomy-badge-red'
+                        : 'dsm-loomy-badge dsm-loomy-badge-amber'
+                    }
+                    title={formatExpiryFull(expiringQueue[0].expireAt)}
+                  >
+                    先到期 {expiringQueue[0].accountName} · {formatNum(expiringQueue[0].remain)} ({formatExpiryCountdown(expiringQueue[0].expireAt, nowMs)})
+                  </span>
+                ) : null}
+              </>
             ) : null}
           </div>
           <div className="dsm-loomy-row">
+            {expiringQueue.length > 0 && snapshot.accounts.length > 1 ? (
+              <button
+                type="button"
+                className="dsm-loomy-btn dsm-loomy-btn-outline dsm-loomy-btn-sm"
+                disabled={!!busy}
+                onClick={sortPoolByExpiry}
+              >
+                按先到期重排
+              </button>
+            ) : null}
             <button
               type="button"
               className="dsm-loomy-btn dsm-loomy-btn-outline dsm-loomy-btn-sm"
@@ -276,6 +413,20 @@ export function AccountPanel(props: {
                 <label className="dsm-loomy-row" style={{ gap: 6, cursor: 'pointer' }}>
                   <input
                     type="checkbox"
+                    checked={prioritizeExpiring}
+                    disabled={!!busy}
+                    onChange={(e) => {
+                      void savePoolPatch(
+                        { prioritizeExpiring: e.target.checked },
+                        e.target.checked ? '已开启优先消耗先到期积分' : '已关闭优先消耗先到期积分',
+                      )
+                    }}
+                  />
+                  <span>优先消耗先到期积分</span>
+                </label>
+                <label className="dsm-loomy-row" style={{ gap: 6, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
                     checked={autoCheckin}
                     disabled={!!busy}
                     onChange={(e) => {
@@ -310,10 +461,13 @@ export function AccountPanel(props: {
             <div className="dsm-loomy-acc-list">
               {snapshot.accounts.map((acc, idx) => {
                 const badge = poolBadgeOf(acc)
-                const accCredits = acc.credits ?? (acc.current ? snapshot.credits : undefined)
+                const info = resolveAccountExpiry(acc, snapshot.credits)
+                const accCredits = info.credits
                 const accCreditsErr = acc.creditsError ?? (acc.current ? snapshot.creditsError : undefined)
                 const isPopOpen = openCreditsId === acc.id
                 const checkedInToday = acc.lastCheckinDate === snapshot.checkin?.cycleDate
+                const nearestExp = info.nearestExpiryMs
+                const expiringVal = info.expiringSoon
 
                 return (
                   <div
@@ -347,6 +501,21 @@ export function AccountPanel(props: {
                       <span className={checkedInToday ? 'dsm-loomy-badge dsm-loomy-badge-green' : 'dsm-loomy-badge dsm-loomy-badge-gray'}>
                         {checkedInToday ? '今日已签' : '未签'}
                       </span>
+                      {nearestExp && expiringVal > 0 ? (
+                        <span
+                          className={
+                            nearestExp - nowMs <= 86_400_000
+                              ? 'dsm-loomy-badge dsm-loomy-badge-red'
+                              : 'dsm-loomy-badge dsm-loomy-badge-amber'
+                          }
+                          title={formatExpiryFull(nearestExp)}
+                        >
+                          {formatNum(expiringVal)} · {formatExpiryCountdown(nearestExp, nowMs)}
+                        </span>
+                      ) : null}
+                      {distinctExpiringAccounts > 1 && acc.id === earliestAccountId ? (
+                        <span className="dsm-loomy-badge dsm-loomy-badge-amber">先到期</span>
+                      ) : null}
                       <span className="dsm-loomy-acc-ttl">{acc.source || 'session'}</span>
                     </div>
 
@@ -438,6 +607,82 @@ export function AccountPanel(props: {
                 )
               })}
             </div>
+
+            {expiringQueue.length > 0 ? (
+              <div className="dsm-loomy-exp-queue">
+                <div className="dsm-loomy-exp-queue-head">
+                  <div className="dsm-loomy-row">
+                    <span className="dsm-loomy-exp-queue-title">到期积分排期（按到期先后）</span>
+                    <span className="dsm-loomy-exp-queue-hint">优先消耗先到期的今日赠送积分，避免 00:05 重置清零</span>
+                  </div>
+                  {expiringQueue.length > 4 ? (
+                    <button
+                      type="button"
+                      className="dsm-loomy-btn dsm-loomy-btn-outline dsm-loomy-btn-sm"
+                      onClick={() => setShowAllExpiryQueue((v) => !v)}
+                    >
+                      {showAllExpiryQueue ? '收起' : `展开全部 ${expiringQueue.length} 条`}
+                    </button>
+                  ) : null}
+                </div>
+                <div className="dsm-loomy-exp-queue-list">
+                  {(showAllExpiryQueue ? expiringQueue : expiringQueue.slice(0, 4)).map((item, qi) => {
+                    const diff = item.expireAt - nowMs
+                    const timeCls = diff <= 86_400_000
+                      ? 'dsm-loomy-exp-queue-time dsm-loomy-exp-queue-time-urgent'
+                      : diff <= 7 * 86_400_000
+                        ? 'dsm-loomy-exp-queue-time dsm-loomy-exp-queue-time-warn'
+                        : 'dsm-loomy-exp-queue-time'
+                    return (
+                      <div
+                        key={item.key}
+                        className={
+                          qi === 0
+                            ? 'dsm-loomy-exp-queue-row dsm-loomy-exp-queue-row-first'
+                            : 'dsm-loomy-exp-queue-row'
+                        }
+                        title={formatExpiryFull(item.expireAt)}
+                      >
+                        <div className="dsm-loomy-exp-queue-left">
+                          <span className="dsm-loomy-acc-idx">#{qi + 1}</span>
+                          {qi === 0 ? (
+                            <span className="dsm-loomy-badge dsm-loomy-badge-amber">先到期</span>
+                          ) : null}
+                          <span className={timeCls}>{formatExpiryCountdown(item.expireAt, nowMs)}</span>
+                          <span className="dsm-loomy-acc-ttl">{formatShortClock(item.expireAt)}</span>
+                          <span style={{ fontWeight: item.current ? 600 : 500 }}>{item.accountName}</span>
+                          <span className="dsm-loomy-acc-ttl">{item.name}</span>
+                        </div>
+                        <div className="dsm-loomy-exp-queue-right">
+                          <span className="dsm-loomy-exp-queue-amount">{formatNum(item.remain)} 积分</span>
+                          {item.current ? (
+                            <span className="dsm-loomy-badge dsm-loomy-badge-green">当前</span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="dsm-loomy-btn dsm-loomy-btn-outline dsm-loomy-btn-sm"
+                              disabled={!!busy}
+                              onClick={() =>
+                                runAction(`select-exp-${item.accountId}`, async () => {
+                                  const res = await apiFetch<{ snapshot: LoomySnapshot }>('/accounts/select', {
+                                    method: 'POST',
+                                    body: JSON.stringify({ id: item.accountId }),
+                                  })
+                                  onUpdate(res.snapshot)
+                                  return `已切换至账号 ${item.accountName}`
+                                })
+                              }
+                            >
+                              切到此号
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
           </>
         ) : (
           <p className="dsm-loomy-sub">
@@ -483,6 +728,27 @@ export function AccountPanel(props: {
               })}
             </div>
           </div>
+
+          {openInfo && openInfo.batches.length > 0 ? (
+            <div className="dsm-loomy-pop-sec">
+              <div className="dsm-loomy-pop-sec-title">
+                即将到期（共 {formatNum(openInfo.expiringSoon)}）
+              </div>
+              <div className="dsm-loomy-pop-batches">
+                {openInfo.batches.map((b, bi) => {
+                  const urgent = b.expireAt - nowMs <= 86_400_000
+                  return (
+                    <div key={bi} className="dsm-loomy-pop-batch-row" title={formatExpiryFull(b.expireAt)}>
+                      <span>{b.name} · {formatNum(b.remain)}</span>
+                      <span className={urgent ? 'dsm-loomy-pop-batch-exp dsm-loomy-pop-batch-urgent' : 'dsm-loomy-pop-batch-exp'}>
+                        {formatExpiryCountdown(b.expireAt, nowMs)} · {formatShortClock(b.expireAt)}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          ) : null}
 
           <div className="dsm-loomy-pop-foot">
             <span>{formatReset(openCredits.dailyResetAt)}（北京时间）重置</span>

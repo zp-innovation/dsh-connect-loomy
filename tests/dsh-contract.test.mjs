@@ -555,4 +555,46 @@ test('enterprise stability: retryPolicy, sessionId ChatId tracing, CRLF SSE flus
   )
   assert.equal(rStatus, 200)
   assert.equal(JSON.parse(rBody).ok, true)
+  // 6. Expiring credits schedule & prioritizeExpiring persistence via /pool/save
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/points/balance')) {
+      return new Response(JSON.stringify({ code: '000000', data: { balance: 1000, dailyBalance: 500, availableBalance: 1500 } }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ code: '000000', data: {} }), { status: 200 })
+  }
+  const savePoolRoute = registeredRoutes.find((r) => r.path === '/plugins/dsh-connect-loomy/pool/save')
+  assert.ok(savePoolRoute)
+  let pBody = ''
+  let pStatus = 0
+  await savePoolRoute.handler(
+    Object.assign(Readable.from([JSON.stringify({ prioritizeExpiring: true })]), {
+      method: 'POST',
+      url: '/plugins/dsh-connect-loomy/pool/save',
+    }),
+    Object.assign(new Writable({ write(c, _e, cb) { pBody += c.toString(); cb() } }), {
+      writeHead: (s) => { pStatus = s },
+    }),
+  )
+  assert.equal(pStatus, 200)
+  const snapPoolSaved = JSON.parse(pBody)
+  assert.equal(snapPoolSaved.capabilities.prioritizeExpiring, true)
+  const snapRoute = registeredRoutes.find((r) => r.path === '/plugins/dsh-connect-loomy/snapshot')
+  assert.ok(snapRoute)
+  let sBody = ''
+  let sStatus = 0
+  await snapRoute.handler(
+    Object.assign(Readable.from([]), {
+      method: 'GET',
+      url: '/plugins/dsh-connect-loomy/snapshot?detail=1&refresh=1',
+    }),
+    Object.assign(new Writable({ write(c, _e, cb) { sBody += c.toString(); cb() } }), {
+      writeHead: (s) => { sStatus = s },
+    }),
+  )
+  assert.equal(sStatus, 200)
+  const snapPool = JSON.parse(sBody)
+  assert.ok(Array.isArray(snapPool.credits?.batches))
+  assert.equal(snapPool.credits?.expiringSoon, 500)
+  assert.ok(typeof snapPool.credits?.nearestExpiryMs === 'number')
+
 })

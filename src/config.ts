@@ -30,6 +30,7 @@ export const Config = z.object({
   autoCheckin: z.boolean().default(false).volatile(),
   autoClaimTasks: z.boolean().default(false).volatile(),
   poolFailoverEnabled: z.boolean().default(true).volatile(),
+  prioritizeExpiring: z.boolean().default(false).volatile(),
   poolOrderIds: z.array(z.string()).default([]).volatile(),
   trustedHosts: z.array(z.string()).default([]).volatile(),
   lastCatalog: z.array(z.any()).default([]).volatile(),
@@ -52,6 +53,7 @@ export function capabilitiesOf(cfg: LoomyConfigShape): LoomyCapabilities {
     autoCheckin: cfg.autoCheckin === true,
     autoClaimTasks: cfg.autoClaimTasks === true,
     poolFailoverEnabled: cfg.poolFailoverEnabled !== false,
+    prioritizeExpiring: cfg.prioritizeExpiring === true,
     poolOrderIds: Array.isArray(cfg.poolOrderIds) ? cfg.poolOrderIds : [],
     imageModelIds: Array.isArray(cfg.imageModelIds) ? cfg.imageModelIds : [],
     defaultEfforts: cfg.defaultEfforts && typeof cfg.defaultEfforts === 'object'

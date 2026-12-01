@@ -27,6 +27,14 @@ export interface PoolLogEntry {
 }
 
 const runtimeByAccount = new Map<string, AccountRuntimeHealth>()
+const creditMetaByAccount = new Map<string, { daily: number; total: number; nearestExpiryMs?: number }>()
+
+export function syncAccountCreditMeta(
+  accountId: string,
+  meta: { daily: number; total: number; nearestExpiryMs?: number },
+): void {
+  creditMetaByAccount.set(accountId, meta)
+}
 const modelBusyUntil = new Map<string, number>()
 const poolLogs: PoolLogEntry[] = []
 
@@ -147,6 +155,22 @@ export function selectPoolCandidates(cfg: LoomyConfigShape, _modelId?: string, n
     else if (status.health === 'cooling') cooling.push(acc)
     else if (status.health === 'out-of-credit') outOfCredit.push(acc)
     else if (status.health === 'rejected') rejected.push(acc)
+  }
+
+  if (caps.prioritizeExpiring) {
+    const byExpiry = (a: LoomyAccount, b: LoomyAccount): number => {
+      const ma = creditMetaByAccount.get(a.id)
+      const mb = creditMetaByAccount.get(b.id)
+      const aExp = ma && ma.daily > 0 && ma.nearestExpiryMs ? ma.nearestExpiryMs : Number.MAX_SAFE_INTEGER
+      const bExp = mb && mb.daily > 0 && mb.nearestExpiryMs ? mb.nearestExpiryMs : Number.MAX_SAFE_INTEGER
+      if (aExp !== bExp) return aExp - bExp
+      const aDaily = ma?.daily ?? 0
+      const bDaily = mb?.daily ?? 0
+      if (aDaily !== bDaily) return bDaily - aDaily
+      return 0
+    }
+    healthy.sort(byExpiry)
+    cooling.sort(byExpiry)
   }
 
   if (healthy.length > 0) return [...healthy, ...cooling]

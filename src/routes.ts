@@ -310,6 +310,7 @@ export function registerRoutes(ctx: Context): void {
       if (typeof body.autoCheckin === 'boolean') patch.autoCheckin = body.autoCheckin
       if (typeof body.autoClaimTasks === 'boolean') patch.autoClaimTasks = body.autoClaimTasks
       if (typeof body.poolFailoverEnabled === 'boolean') patch.poolFailoverEnabled = body.poolFailoverEnabled
+      if (typeof body.prioritizeExpiring === 'boolean') patch.prioritizeExpiring = body.prioritizeExpiring
       if (Array.isArray(body.poolOrderIds)) patch.poolOrderIds = body.poolOrderIds.map(String)
       await writeConfig(ctx, patch)
       try { ;(ctx as any).emit?.('loomy/config-updated') } catch {}
@@ -320,6 +321,7 @@ export function registerRoutes(ctx: Context): void {
       const body = await readJsonBody(req)
       const patch: Record<string, unknown> = {}
       if (typeof body.poolFailoverEnabled === 'boolean') patch.poolFailoverEnabled = body.poolFailoverEnabled
+      if (typeof body.prioritizeExpiring === 'boolean') patch.prioritizeExpiring = body.prioritizeExpiring
       if (typeof body.autoCheckin === 'boolean') patch.autoCheckin = body.autoCheckin
       if (typeof body.autoClaimTasks === 'boolean') patch.autoClaimTasks = body.autoClaimTasks
       if (Array.isArray(body.poolOrderIds)) patch.poolOrderIds = body.poolOrderIds.map(String)

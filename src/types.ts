@@ -51,6 +51,12 @@ export interface LoomyModelProbeResult {
   message?: string
 }
 
+export interface LoomyExpiringBatch {
+  name: string
+  remain: number
+  expireAt: number
+}
+
 export interface LoomyCapabilities {
   showComposerCredits: boolean
   composerDockPosition: 'composer' | 'dock'
@@ -60,6 +66,7 @@ export interface LoomyCapabilities {
   autoCheckin: boolean
   autoClaimTasks: boolean
   poolFailoverEnabled: boolean
+  prioritizeExpiring: boolean
   poolOrderIds: string[]
   imageModelIds: string[]
   defaultEfforts: Record<string, string>
@@ -117,6 +124,9 @@ export interface LoomySnapshot {
       permanent: number
       dailyQuota?: number
       dailyResetAt?: string
+      expiringSoon?: number
+      nearestExpiryMs?: number
+      batches?: LoomyExpiringBatch[]
       error?: string
     }
     creditsError?: string
@@ -163,6 +173,7 @@ export interface LoomyConfigShape {
   autoCheckin?: boolean
   autoClaimTasks?: boolean
   poolFailoverEnabled?: boolean
+  prioritizeExpiring?: boolean
   poolOrderIds?: string[]
   trustedHosts?: string[]
   lastCatalog?: any[]

@@ -21,6 +21,16 @@ function selectedProviderOf(projection: unknown): string | undefined {
   return typeof sel?.provider === 'string' && sel.provider ? sel.provider : undefined
 }
 
+function formatComposerCountdown(ms: number, nowMs = Date.now()): string {
+  const diff = ms - nowMs
+  if (diff <= 0) return '已到期'
+  if (diff < 60_000) return '即将到期'
+  const mins = Math.round(diff / 60_000)
+  if (mins < 60) return `${mins}分钟后到期`
+  const hours = Math.max(1, Math.round(diff / 3_600_000))
+  return hours < 24 ? `${hours}小时后到期` : `${Math.max(1, Math.round(hours / 24))}天后到期`
+}
+
 function accountDotColor(health?: string, current?: boolean): string {
   if (health === 'rejected' || health === 'out-of-credit') return '#d92d20'
   if (health === 'cooling') return '#f59e0b'
@@ -162,6 +172,22 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
     : snap?.credits?.total
   const hasAnyCredits = Boolean(snap?.credits) || Boolean(snap?.accounts.some((a) => a.credits))
   const valueText = hasAnyCredits && typeof poolTotal === 'number' ? poolTotal.toLocaleString() : '—'
+  const nowMs = Date.now()
+  const expiringRows = (snap?.accounts ?? [])
+    .map((acc) => {
+      const c = acc.credits ?? (acc.current ? snap?.credits : undefined)
+      const resetMs = c?.nearestExpiryMs ?? (c?.dailyResetAt ? Date.parse(c.dailyResetAt) : NaN)
+      const daily = c?.daily ?? 0
+      return {
+        id: acc.id,
+        name: acc.label || acc.maskedPhone || acc.id,
+        daily,
+        expMs: daily > 0 && Number.isFinite(resetMs) ? resetMs : undefined,
+      }
+    })
+    .filter((r) => r.expMs !== undefined && r.daily > 0)
+    .sort((a, b) => (a.expMs! !== b.expMs! ? a.expMs! - b.expMs! : b.daily - a.daily))
+  const earliestRow = expiringRows[0]
 
   const switchTo = async (id: string) => {
     setBusy(true)
@@ -229,6 +255,11 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
               账号池合计可用：{valueText} 积分
             </div>
           ) : null}
+          {earliestRow?.expMs ? (
+            <div className="dsm-loomy-composer-total" style={{ color: '#f59e0b' }}>
+              先到期 {earliestRow.name} · {earliestRow.daily.toLocaleString()}（{formatComposerCountdown(earliestRow.expMs, nowMs)}）
+            </div>
+          ) : null}
 
           {snap?.accounts.length ? (
             <table className="dsm-loomy-composer-table">
@@ -258,7 +289,11 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
                             <span>{acc.label || acc.maskedPhone || acc.id}{acc.current ? ' · 当前' : ''}</span>
                             {cred ? (
                               <div className="dsm-loomy-composer-sub">
-                                今日 {cred.daily.toLocaleString()} · 永久 {cred.permanent.toLocaleString()}
+                                今日 {cred.daily.toLocaleString()}
+                                {cred.daily > 0 && (cred.nearestExpiryMs || cred.dailyResetAt)
+                                  ? ` (${formatComposerCountdown(cred.nearestExpiryMs ?? Date.parse(cred.dailyResetAt!), nowMs)})`
+                                  : ''}
+                                {' · '}永久 {cred.permanent.toLocaleString()}
                               </div>
                             ) : null}
                           </span>
