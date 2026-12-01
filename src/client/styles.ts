@@ -86,6 +86,13 @@ export const LOOMY_CARD_CSS = `
 .dsm-loomy-model-row{display:grid;grid-template-columns:minmax(0,1fr);gap:7px;padding:10px 12px;background:var(--dsw-alias-bg-layer-2,#232529);transition:opacity .16s}
 .dsm-loomy-model-row+.dsm-loomy-model-row{border-top:1px solid var(--dsw-alias-border-l2,#36373b)}
 .dsm-loomy-model-row.is-disabled{opacity:.55}
+.dsm-loomy-model-row-dragging{opacity:.45}
+.dsm-loomy-model-row-drop-before{box-shadow:inset 0 2px 0 var(--dsw-alias-brand-primary,#5686fe)}
+.dsm-loomy-model-row-drop-after{box-shadow:inset 0 -2px 0 var(--dsw-alias-brand-primary,#5686fe)}
+.dsm-loomy-drag-handle{display:inline-flex;align-items:center;justify-content:center;width:18px;height:22px;flex:none;cursor:grab;user-select:none;color:var(--dsw-alias-label-tertiary,#888);font-size:13px;line-height:1;letter-spacing:-1px;border-radius:4px}
+.dsm-loomy-drag-handle:hover{color:var(--dsw-alias-label-primary,#e6e6e6);background:rgba(127,127,127,.14)}
+.dsm-loomy-drag-handle:active{cursor:grabbing}
+.dsm-loomy-model-title-wrap{display:flex;align-items:center;gap:4px;flex:1;min-width:0}
 .dsm-loomy-model-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;row-gap:8px;min-width:0}
 .dsm-loomy-model-enabled{display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer;flex:1}
 .dsm-loomy-model-enabled input{margin:0;accent-color:var(--dsw-alias-brand-primary,#5686fe);flex:none}

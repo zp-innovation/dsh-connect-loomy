@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { LlmDiscoveredModel, ModelModality } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { Config, capabilitiesOf, settingsNamespaceOf as implSettingsNamespaceOf } from './config.ts'
+import { Config, capabilitiesOf, settingsNamespaceOf as implSettingsNamespaceOf, sortModelsByOrder } from './config.ts'
 import { LOOMY_PLUGIN_NAME, LOOMY_PROVIDER, LOOMY_PROVIDER_NAME } from './constants.ts'
 import { createLoomyAdapter } from './adapter.ts'
 import { registerRoutes } from './routes.ts'
@@ -38,9 +38,10 @@ export function apply(ctx: Context, config: any): void {
     const caps = capabilitiesOf(cfg)
     const active = pickBestAccountSession(cfg)
     const models = await refreshModels(active?.session)
-    const all = Object.values(models)
-    const list = cfg.enabledModelIds?.length
-      ? all.filter((m: any) => cfg.enabledModelIds!.includes(m.id))
+    const all = sortModelsByOrder(Object.values(models), cfg.modelOrder)
+    const enabledSet = new Set(cfg.enabledModelIds?.map(String) ?? [])
+    const list = enabledSet.size > 0
+      ? all.filter((m: any) => enabledSet.has(String(m.id)))
       : all
     return list.map((m: any): LlmDiscoveredModel => {
       const id = String(m?.id ?? '')

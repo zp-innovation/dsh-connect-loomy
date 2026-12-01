@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { LoomyModelProbeResult, LoomyPublicModel, LoomySnapshot } from '../types.ts'
 
 function formatTokens(n: number): string {
@@ -49,6 +49,34 @@ function outcomeLabel(outcome: LoomyModelProbeResult['outcome']): string {
   }
 }
 
+function sameOrder(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false
+  return a.every((v, i) => v === b[i])
+}
+
+function moveModelId(ids: string[], sourceId: string, targetId: string, pos: 'before' | 'after'): string[] {
+  const clean = ids.filter((id) => id !== sourceId)
+  const idx = clean.indexOf(targetId)
+  if (idx < 0) return ids
+  clean.splice(pos === 'after' ? idx + 1 : idx, 0, sourceId)
+  return clean
+}
+
+function sortModelsByOrder<T extends { id: string }>(models: readonly T[], order: readonly string[] | undefined): T[] {
+  const list = [...models]
+  if (!Array.isArray(order) || order.length === 0) return list
+  const rank = new Map<string, number>()
+  for (let i = 0; i < order.length; i++) {
+    const key = String(order[i] ?? '').trim()
+    if (key && !rank.has(key)) rank.set(key, i)
+  }
+  if (rank.size === 0) return list
+  return list
+    .map((item, idx) => ({ item, idx, rank: rank.has(item.id) ? rank.get(item.id)! : Number.MAX_SAFE_INTEGER }))
+    .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+    .map((entry) => entry.item)
+}
+
 export function ModelsPanel(props: {
   snapshot: LoomySnapshot
   apiFetch: <T = any>(path: string, init?: RequestInit) => Promise<T>
@@ -59,6 +87,8 @@ export function ModelsPanel(props: {
     ? snapshot.capabilities.imageModelIds
     : snapshot.models.filter((m) => m.vision).map((m) => m.id)
 
+  const serverOrderIds = snapshot.models.map((m) => m.id)
+  const [orderedIds, setOrderedIds] = useState<string[]>(serverOrderIds)
   const [visibleIds, setVisibleIds] = useState<string[]>(snapshot.visibleModelIds)
   const [imageIds, setImageIds] = useState<string[]>(defaultImgIds)
   const [defaultEfforts, setDefaultEfforts] = useState<Record<string, string>>(snapshot.capabilities.defaultEfforts)
@@ -66,8 +96,13 @@ export function ModelsPanel(props: {
   const [probes, setProbes] = useState<Record<string, LoomyModelProbeResult>>(snapshot.probes)
   const [busy, setBusy] = useState<string | undefined>()
   const [err, setErr] = useState<string | undefined>()
+  const [notice, setNotice] = useState<string | undefined>()
+  const dragIdRef = useRef<string | null>(null)
+  const [dragId, setDragId] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<{ id: string; pos: 'before' | 'after' } | null>(null)
 
   useEffect(() => {
+    setOrderedIds(snapshot.models.map((m) => m.id))
     const nextImg = snapshot.capabilities.imageModelIds.length > 0
       ? snapshot.capabilities.imageModelIds
       : snapshot.models.filter((m) => m.vision).map((m) => m.id)
@@ -77,6 +112,7 @@ export function ModelsPanel(props: {
     setContextOverrides(snapshot.capabilities.contextOverrides)
     setProbes(snapshot.probes)
   }, [
+    snapshot.models.map((m) => m.id).join(','),
     snapshot.visibleModelIds.join(','),
     snapshot.capabilities.imageModelIds.join(','),
     JSON.stringify(snapshot.capabilities.defaultEfforts),
@@ -84,7 +120,13 @@ export function ModelsPanel(props: {
     JSON.stringify(snapshot.probes),
   ])
 
+  const orderedModels = useMemo(
+    () => sortModelsByOrder(snapshot.models, orderedIds),
+    [snapshot.models, orderedIds],
+  )
+
   const dirty =
+    !sameOrder(orderedIds, serverOrderIds) ||
     visibleIds.join(',') !== snapshot.visibleModelIds.join(',') ||
     imageIds.join(',') !== defaultImgIds.join(',') ||
     JSON.stringify(defaultEfforts) !== JSON.stringify(snapshot.capabilities.defaultEfforts) ||
@@ -96,12 +138,38 @@ export function ModelsPanel(props: {
   const runAction = async (key: string, fn: () => Promise<void>) => {
     setBusy(key)
     setErr(undefined)
+    setNotice(undefined)
     try { await fn() } catch (e: any) { setErr(e?.message || String(e)) } finally { setBusy(undefined) }
+  }
+
+  const persistOrder = async (nextOrder: string[]) => {
+    setOrderedIds(nextOrder)
+    await runAction('saveOrder', async () => {
+      const snap = await apiFetch<LoomySnapshot>('/models/save', {
+        method: 'POST',
+        body: JSON.stringify({
+          modelOrder: nextOrder,
+          visibleModelIds: visibleIds,
+          imageModelIds: imageIds,
+          defaultEfforts,
+          contextOverrides,
+        }),
+      })
+      onUpdate(snap)
+      setNotice('模型排序已保存并同步至 DSH')
+    })
+  }
+
+  const clearDrag = () => {
+    dragIdRef.current = null
+    setDragId(null)
+    setDropTarget(null)
   }
 
   return (
     <section className="dsm-loomy-models" aria-label="模型">
       {err ? <p className="dsm-loomy-error" role="alert">{err}</p> : null}
+      {notice ? <p className="dsm-loomy-ok-banner">{notice}</p> : null}
 
       <div className="dsm-loomy-models-head">
         <div className="dsm-loomy-models-title-wrap">
@@ -153,17 +221,68 @@ export function ModelsPanel(props: {
         </div>
       </div>
 
-      <div className="dsm-loomy-model-list">
-        {snapshot.models.map((model) => {
+      <div className="dsm-loomy-model-list" onDragOver={(e) => { e.preventDefault() }}>
+        {orderedModels.map((model) => {
           const enabled = visibleIds.includes(model.id)
           const imgChecked = imageIds.includes(model.id)
           const ctxChoices = contextChoicesFor(model)
           const currentCtx = contextOverrides[model.id] ?? ctxChoices[ctxChoices.length - 1] ?? model.contextWindow
           const probe = probes[model.id]
+          const isDragging = dragId === model.id
+          const dropClass = dropTarget?.id === model.id
+            ? (dropTarget.pos === 'before' ? ' dsm-loomy-model-row-drop-before' : ' dsm-loomy-model-row-drop-after')
+            : ''
 
           return (
-            <div key={model.id} className={`dsm-loomy-model-row${enabled ? '' : ' is-disabled'}`}>
+            <div
+              key={model.id}
+              draggable={!busy}
+              onDragStart={(e) => {
+                const target = e.target as HTMLElement | null
+                if (target && /^(INPUT|SELECT|OPTION|TEXTAREA|BUTTON)$/.test(target.tagName)) {
+                  e.preventDefault()
+                  return
+                }
+                dragIdRef.current = model.id
+                setDragId(model.id)
+                e.dataTransfer.effectAllowed = 'move'
+                e.dataTransfer.setData('text/plain', model.id)
+              }}
+              onDragOver={(e) => {
+                e.preventDefault()
+                const sourceId = dragIdRef.current
+                if (!sourceId || sourceId === model.id) {
+                  if (dropTarget) setDropTarget(null)
+                  return
+                }
+                e.dataTransfer.dropEffect = 'move'
+                const rect = e.currentTarget.getBoundingClientRect()
+                const pos: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+                if (dropTarget?.id !== model.id || dropTarget.pos !== pos) setDropTarget({ id: model.id, pos })
+              }}
+              onDrop={(e) => {
+                e.preventDefault()
+                const sourceId = dragIdRef.current || e.dataTransfer.getData('text/plain')
+                const rect = e.currentTarget.getBoundingClientRect()
+                const pos: 'before' | 'after' = dropTarget?.id === model.id
+                  ? dropTarget.pos
+                  : (e.clientY < rect.top + rect.height / 2 ? 'before' : 'after')
+                clearDrag()
+                if (!sourceId || sourceId === model.id) return
+                const nextOrder = moveModelId(orderedModels.map((m) => m.id), sourceId, model.id, pos)
+                if (!sameOrder(nextOrder, orderedModels.map((m) => m.id))) void persistOrder(nextOrder)
+              }}
+              onDragEnd={clearDrag}
+              className={
+                'dsm-loomy-model-row'
+                + (enabled ? '' : ' is-disabled')
+                + (isDragging ? ' dsm-loomy-model-row-dragging' : '')
+                + dropClass
+              }
+            >
               <div className="dsm-loomy-model-head">
+                <div className="dsm-loomy-model-title-wrap">
+                <span className="dsm-loomy-drag-handle" title="拖拽调整模型顺序" aria-label={`拖拽排序 ${model.name}`}>⋮⋮</span>
                 <label className="dsm-loomy-model-enabled">
                   <input
                     type="checkbox"
@@ -187,6 +306,7 @@ export function ModelsPanel(props: {
                     <span className="dsm-loomy-model-rate">{model.id}</span>
                   </span>
                 </label>
+                </div>
 
                 <div className="dsm-loomy-model-controls">
                   <label className="dsm-loomy-inline-check">
@@ -300,6 +420,7 @@ export function ModelsPanel(props: {
             className="dsm-loomy-btn dsm-loomy-btn-outline"
             disabled={!!busy}
             onClick={() => {
+              setOrderedIds(serverOrderIds)
               setVisibleIds(snapshot.visibleModelIds)
               setImageIds(defaultImgIds)
               setDefaultEfforts(snapshot.capabilities.defaultEfforts)
@@ -316,6 +437,7 @@ export function ModelsPanel(props: {
               const snap = await apiFetch<LoomySnapshot>('/models/save', {
                 method: 'POST',
                 body: JSON.stringify({
+                  modelOrder: orderedIds,
                   visibleModelIds: visibleIds,
                   imageModelIds: imageIds,
                   defaultEfforts,

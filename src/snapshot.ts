@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { LOOMY_PLUGIN_NAME, LOOMY_PROVIDER } from './constants.ts'
-import { capabilitiesOf, publicAccount } from './config.ts'
+import { capabilitiesOf, publicAccount, sortModelsByOrder } from './config.ts'
 import { readConfig, writeConfig } from './store.ts'
 import { accountFromSession, readAccounts, upsertAccount } from './accounts.ts'
 import { _pure, chatFetch, claimAllTasks, claimDailyQuota, credentialOf, fetchActivation, fetchBalances, fetchInviteCodes, fetchOnboarding, quotaToRemember, readDesktopSession, readUsage } from './protocol.ts'
@@ -201,9 +201,10 @@ export async function buildSnapshot(
 
   const catalogAccount = fast ? undefined : (pickBestAccountSession(cfg) ?? active)
   const modelsMap = await refreshModels(catalogAccount?.session, options.forceModels === true && !fast)
-  const models = Object.values(modelsMap).map(toPublicModel)
-  const visibleModelIds = Array.isArray(cfg.enabledModelIds) && cfg.enabledModelIds.length > 0
-    ? cfg.enabledModelIds.filter((id) => models.some((m) => m.id === id))
+  const models = sortModelsByOrder(Object.values(modelsMap).map(toPublicModel), cfg.modelOrder)
+  const enabledSet = new Set(Array.isArray(cfg.enabledModelIds) ? cfg.enabledModelIds.map(String) : [])
+  const visibleModelIds = enabledSet.size > 0
+    ? models.filter((m) => enabledSet.has(m.id)).map((m) => m.id)
     : models.map((m) => m.id)
 
   const cycleDate = _pure.beijingCycleDate(Date.now())

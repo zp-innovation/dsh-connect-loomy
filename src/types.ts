@@ -166,6 +166,7 @@ export interface LoomyConfigShape {
   trustedHosts?: string[]
   lastCatalog?: any[]
   enabledModelIds?: string[]
+  modelOrder?: string[]
   imageModelIds?: string[]
   defaultEfforts?: Record<string, string>
   contextOverrides?: Record<string, number>

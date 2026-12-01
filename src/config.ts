@@ -34,6 +34,7 @@ export const Config = z.object({
   trustedHosts: z.array(z.string()).default([]).volatile(),
   lastCatalog: z.array(z.any()).default([]).volatile(),
   enabledModelIds: z.array(z.string()).default([]).volatile(),
+  modelOrder: z.array(z.string()).default([]).volatile(),
   imageModelIds: z.array(z.string()).default([]).volatile(),
   defaultEfforts: z.dict(z.string()).default({}).volatile(),
   contextOverrides: z.dict(z.number()).default({}).volatile(),
@@ -83,4 +84,27 @@ export function settingsNamespaceOf(ctx: unknown): string {
 
 export function publicAccount(account: LoomyAccount): LoomyAccount {
   return { ...account, session: account.session ? '[redacted]' : '' }
+}
+
+
+export function sortModelsByOrder<T extends { id: string }>(
+  models: readonly T[],
+  order?: readonly string[] | null,
+): T[] {
+  const list = [...models]
+  if (!Array.isArray(order) || order.length === 0) return list
+  const rank = new Map<string, number>()
+  for (let i = 0; i < order.length; i++) {
+    const key = String(order[i] ?? '').trim()
+    if (key && !rank.has(key)) rank.set(key, i)
+  }
+  if (rank.size === 0) return list
+  return list
+    .map((item, idx) => ({
+      item,
+      idx,
+      rank: rank.has(item.id) ? rank.get(item.id)! : Number.MAX_SAFE_INTEGER,
+    }))
+    .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+    .map((entry) => entry.item)
 }

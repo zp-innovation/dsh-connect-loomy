@@ -259,6 +259,7 @@ export function registerRoutes(ctx: Context): void {
       const body = await readJsonBody(req)
       const patch: Record<string, unknown> = {}
       if (Array.isArray(body.visibleModelIds)) patch.enabledModelIds = body.visibleModelIds.map(String)
+      if (Array.isArray(body.modelOrder)) patch.modelOrder = body.modelOrder.map(String)
       if (Array.isArray(body.imageModelIds)) patch.imageModelIds = body.imageModelIds.map(String)
       if (body.defaultEfforts && typeof body.defaultEfforts === 'object') {
         const cleaned: Record<string, string> = {}

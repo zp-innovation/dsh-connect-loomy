@@ -30,7 +30,7 @@ import { LOOMY_PROVIDER, LOOMY_PROVIDER_NAME } from './constants.ts'
 import { _pure, chatFetch, credentialOf, readUsage } from './protocol.ts'
 import { discoveryModels } from './catalog.ts'
 import { readConfig } from './store.ts'
-import { capabilitiesOf } from './config.ts'
+import { capabilitiesOf, sortModelsByOrder } from './config.ts'
 import {
   pickBestAccountSession,
   recordAccountOutcome,
@@ -648,9 +648,10 @@ export class LoomyAdapter extends LlmAdapter {
     const caps = capabilitiesOf(cfg)
     const account = pickBestAccountSession(cfg)
     const map = await discoveryModels(account?.session)
-    const all = Object.values(map)
-    const filtered = cfg?.enabledModelIds?.length
-      ? all.filter((m: any) => cfg.enabledModelIds!.includes(m.id))
+    const all = sortModelsByOrder(Object.values(map), cfg.modelOrder)
+    const enabledSet = new Set(cfg?.enabledModelIds?.map(String) ?? [])
+    const filtered = enabledSet.size > 0
+      ? all.filter((m: any) => enabledSet.has(String(m.id)))
       : all
     const imgIds = caps.imageModelIds.length ? caps.imageModelIds : undefined
     return filtered.map((m) => toDshModelInfo(m, imgIds))
