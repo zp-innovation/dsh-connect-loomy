@@ -119,6 +119,7 @@ export interface LoomySnapshot {
       dailyResetAt?: string
       error?: string
     }
+    creditsError?: string
   }>
   activeAccountId: string
   activeAccountName?: string

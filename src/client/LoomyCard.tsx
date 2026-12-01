@@ -181,7 +181,7 @@ export function LoomyCard(props: {
           </span>
           {snapshot?.credits ? (
             <span className="dsm-loomy-badge dsm-loomy-badge-blue">
-              {snapshot.credits.total.toLocaleString()} 积分
+              可用 {snapshot.credits.total.toLocaleString()} 积分
             </span>
           ) : null}
         </div>

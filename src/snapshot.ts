@@ -264,9 +264,9 @@ export async function buildSnapshot(
   const creditResults = new Map<string, { credits?: any; error?: string }>()
   if (active && activeCredits) creditResults.set(active.id, { credits: activeCredits })
   const targets = rawAccounts.filter((acc) => acc.id !== activeId || !activeCredits)
-  if (options.forceCredits && !fast) {
+  if (!fast && (options.forceCredits || options.detail)) {
     await runWithConcurrency(targets, 3, async (acc) => {
-      creditResults.set(acc.id, await readAccountCreditsOnce(acc, ctx, true))
+      creditResults.set(acc.id, await readAccountCreditsOnce(acc, ctx, options.forceCredits === true))
     })
   } else {
     for (const acc of targets) {
@@ -290,6 +290,7 @@ export async function buildSnapshot(
       ...(h.consecutiveFailures > 0 ? { consecutiveFailures: h.consecutiveFailures } : {}),
       ...(h.lastSuccessAtMs ? { lastSuccessAtMs: h.lastSuccessAtMs } : {}),
       ...(credInfo?.credits ? { credits: credInfo.credits } : {}),
+      ...(credInfo?.error ? { creditsError: credInfo.error } : {}),
     }
   })
 

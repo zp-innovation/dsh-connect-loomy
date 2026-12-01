@@ -76,7 +76,7 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
   const load = useCallback(async (force = false) => {
     const seq = ++reqSeq.current
     try {
-      const res = await fetch(resolveRequestUrl('/plugins/dsh-connect-loomy/snapshot' + (force ? '?refresh=1' : '?fast=1')), {
+      const res = await fetch(resolveRequestUrl('/plugins/dsh-connect-loomy/snapshot' + (force ? '?detail=1&refresh=1' : '?fast=1')), {
         credentials: 'same-origin',
         headers: { accept: 'application/json' },
       })
@@ -140,8 +140,8 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
       const r = rootRef.current?.getBoundingClientRect()
       const p = panelRef.current
       if (!r) return
-      const w = p?.offsetWidth ?? 240
-      const h = p?.offsetHeight ?? 140
+      const w = p?.offsetWidth ?? 284
+      const h = p?.offsetHeight ?? 160
       const left = Math.min(Math.max(r.left, 12), window.innerWidth - w - 12)
       const top = Math.min(Math.max(r.top - 8 - h, 48), window.innerHeight - h - 12)
       setPos({ left, top })
@@ -154,8 +154,14 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
   if (snap?.capabilities.showComposerCredits === false) return null
   if (snap && snap.capabilities.composerDockPosition !== position) return null
 
-  const total = snap?.credits?.total
-  const valueText = typeof total === 'number' ? total.toLocaleString() : '—'
+  const poolTotal = snap?.accounts.length
+    ? snap.accounts.reduce((sum, acc) => {
+        const val = acc.credits?.total ?? (acc.current ? snap.credits?.total : undefined)
+        return sum + (typeof val === 'number' && Number.isFinite(val) ? val : 0)
+      }, 0)
+    : snap?.credits?.total
+  const hasAnyCredits = Boolean(snap?.credits) || Boolean(snap?.accounts.some((a) => a.credits))
+  const valueText = hasAnyCredits && typeof poolTotal === 'number' ? poolTotal.toLocaleString() : '—'
 
   const switchTo = async (id: string) => {
     setBusy(true)
@@ -187,7 +193,7 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
       >
         Loomy · {valueText}
       </button>
-      {open && createPortal(
+      {open && typeof document !== 'undefined' ? createPortal(
         <div
           ref={panelRef}
           className="dsm-loomy-composer-panel"
@@ -218,6 +224,12 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
             </div>
           </div>
 
+          {snap && snap.accounts.length > 1 && hasAnyCredits ? (
+            <div className="dsm-loomy-composer-total">
+              账号池合计可用：{valueText} 积分
+            </div>
+          ) : null}
+
           {snap?.accounts.length ? (
             <table className="dsm-loomy-composer-table">
               <thead>
@@ -227,27 +239,37 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
                 </tr>
               </thead>
               <tbody>
-                {snap.accounts.map((acc) => (
-                  <tr key={acc.id}>
-                    <td>
-                      <button
-                        type="button"
-                        className="dsm-loomy-composer-switch"
-                        disabled={busy || acc.current}
-                        onClick={() => { void switchTo(acc.id) }}
-                      >
-                        <span
-                          className="dsm-loomy-dot"
-                          style={{ background: accountDotColor(acc.health, acc.current) }}
-                        />
-                        <span>{acc.label || acc.maskedPhone || acc.id}{acc.current ? ' · 当前' : ''}</span>
-                      </button>
-                    </td>
-                    <td className="dsm-loomy-composer-num">
-                      {acc.credits ? acc.credits.total.toLocaleString() : '—'}
-                    </td>
-                  </tr>
-                ))}
+                {snap.accounts.map((acc) => {
+                  const cred = acc.credits ?? (acc.current ? snap.credits : undefined)
+                  return (
+                    <tr key={acc.id}>
+                      <td>
+                        <button
+                          type="button"
+                          className="dsm-loomy-composer-switch"
+                          disabled={busy || acc.current}
+                          onClick={() => { void switchTo(acc.id) }}
+                        >
+                          <span
+                            className="dsm-loomy-dot"
+                            style={{ background: accountDotColor(acc.health, acc.current) }}
+                          />
+                          <span>
+                            <span>{acc.label || acc.maskedPhone || acc.id}{acc.current ? ' · 当前' : ''}</span>
+                            {cred ? (
+                              <div className="dsm-loomy-composer-sub">
+                                今日 {cred.daily.toLocaleString()} · 永久 {cred.permanent.toLocaleString()}
+                              </div>
+                            ) : null}
+                          </span>
+                        </button>
+                      </td>
+                      <td className="dsm-loomy-composer-num">
+                        {cred ? cred.total.toLocaleString() : '—'}
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           ) : (
@@ -255,7 +277,7 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
           )}
         </div>,
         document.body,
-      )}
+      ) : null}
     </span>
   )
 }
