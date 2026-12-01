@@ -8,9 +8,66 @@ import { CapabilitiesPanel } from './CapabilitiesPanel.tsx'
 import { DiagPanel } from './DiagPanel.tsx'
 
 const BASE_ROUTE = '/plugins/dsh-connect-loomy'
+const SNAPSHOT_CACHE_KEY = 'dsh-connect-loomy/snapshot-cache/v1'
+const SNAPSHOT_CACHE_MAX_CHARS = 512 * 1024
 export const LOOMY_SYNC_EVENT = 'loomy:snapshot-updated'
 
+let memorySnapshot: LoomySnapshot | undefined
+
+export function readCachedSnapshot(): LoomySnapshot | undefined {
+  if (memorySnapshot) return memorySnapshot
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return undefined
+    const raw = window.localStorage.getItem(SNAPSHOT_CACHE_KEY)
+    if (!raw) return undefined
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return undefined
+    if (!Array.isArray(parsed.accounts) || !parsed.capabilities) return undefined
+    memorySnapshot = parsed as LoomySnapshot
+    return memorySnapshot
+  } catch {
+    return undefined
+  }
+}
+
+export function writeCachedSnapshot(snap: LoomySnapshot): void {
+  memorySnapshot = snap
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    const text = JSON.stringify({ ...snap, logs: [], poolLogs: [], recentFailures: [] })
+    if (text.length > SNAPSHOT_CACHE_MAX_CHARS) return
+    window.localStorage.setItem(SNAPSHOT_CACHE_KEY, text)
+  } catch {}
+}
+
+export function mergeSnapshots(prev: LoomySnapshot | undefined, next: LoomySnapshot): LoomySnapshot {
+  if (!prev) return next
+  const merged: LoomySnapshot = { ...next }
+  if (!next.models?.length && prev.models?.length) merged.models = prev.models
+  if (!next.visibleModelIds?.length && prev.visibleModelIds?.length) merged.visibleModelIds = prev.visibleModelIds
+  if (!next.credits && prev.credits) merged.credits = prev.credits
+  if (!next.checkin && prev.checkin) merged.checkin = prev.checkin
+  else if (next.checkin && prev.checkin) {
+    merged.checkin = {
+      ...next.checkin,
+      onboarding: next.checkin.onboarding ?? prev.checkin.onboarding,
+      inviteCodes: next.checkin.inviteCodes ?? prev.checkin.inviteCodes,
+      activated: next.checkin.activated ?? prev.checkin.activated,
+    }
+  }
+  if (Array.isArray(next.accounts) && Array.isArray(prev.accounts)) {
+    const prevById = new Map(prev.accounts.map((a) => [a.id, a]))
+    merged.accounts = next.accounts.map((acc) => {
+      if (acc.credits) return acc
+      const old = prevById.get(acc.id)
+      return old?.credits ? { ...acc, credits: old.credits } : acc
+    })
+  }
+  return merged
+}
+
 export function broadcastSnapshot(snap: LoomySnapshot): void {
+  writeCachedSnapshot(snap)
   if (typeof window === 'undefined') return
   try {
     window.dispatchEvent(new CustomEvent(LOOMY_SYNC_EVENT, { detail: snap }))
@@ -58,12 +115,14 @@ export function LoomyCard(props: {
   onSidebarPanelChanged?: (enabled: boolean) => void
 }) {
   const [panel, setPanel] = useState<'accounts' | 'models' | 'capabilities' | 'diag'>('accounts')
-  const [snapshot, setSnapshot] = useState<LoomySnapshot | undefined>()
+  const [snapshot, setSnapshot] = useState<LoomySnapshot | undefined>(() => readCachedSnapshot())
   const [loadErr, setLoadErr] = useState<string | undefined>()
   const [toggling, setToggling] = useState(false)
   const mounted = useRef(true)
-  const reqSeq = useRef(0)
-  const abortRef = useRef<AbortController | null>(null)
+  const painted = useRef(snapshot !== undefined)
+  const snapshotRef = useRef<LoomySnapshot | undefined>(snapshot)
+  const mutationEpoch = useRef(0)
+  const detailAbortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     mounted.current = true
@@ -80,67 +139,84 @@ export function LoomyCard(props: {
     }
     return () => {
       mounted.current = false
-      abortRef.current?.abort()
+      detailAbortRef.current?.abort()
     }
   }, [])
 
-  const applySnapshot = useCallback((snap: LoomySnapshot) => {
-    reqSeq.current += 1
-    setSnapshot(snap)
+  const syncSnapshot = useCallback((snap: LoomySnapshot, opts: { fromMutation?: boolean; broadcast?: boolean } = {}) => {
+    if (!mounted.current) return
+    if (opts.fromMutation) {
+      mutationEpoch.current += 1
+      detailAbortRef.current?.abort()
+    }
+    const merged = opts.fromMutation ? snap : mergeSnapshots(snapshotRef.current, snap)
+    painted.current = true
+    snapshotRef.current = merged
+    writeCachedSnapshot(merged)
+    setSnapshot(merged)
     setLoadErr(undefined)
-    broadcastSnapshot(snap)
-  }, [])
-
-  // 秒开：fast 直接命中服务端内存快照（零上游请求），detail 在后台刷新。
-  // 快路径不 abort 其它请求；只有 detail 请求之间互相 abort，避免首次快渲染被取消。
-  const refresh = useCallback(async (opts: { detail?: boolean; fast?: boolean } = {}) => {
-    const fast = opts.fast === true
-    const detail = opts.detail === true
-    const seq = ++reqSeq.current
-    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
-    if (!fast) {
-      abortRef.current?.abort()
-      abortRef.current = ctrl
+    props.onSidebarPanelChanged?.(merged.capabilities.sidebarPanelEnabled)
+    if (opts.broadcast !== false) {
+      broadcastSnapshot(merged)
     }
-    const query = fast ? '?fast=1' : detail ? '?detail=1' : ''
+  }, [props.onSidebarPanelChanged])
+
+  const applyMutationSnapshot = useCallback((snap: LoomySnapshot) => {
+    syncSnapshot(snap, { fromMutation: true, broadcast: true })
+  }, [syncSnapshot])
+
+  // 两段式秒开：先 await /snapshot?fast=1（零上游请求，~1ms），立刻渲染；
+  // 再在后台拉 /snapshot?detail=1 补全积分、签到任务与邀请码，永不阻塞 UI。
+  const loadSnapshot = useCallback(async (withDetail = true) => {
+    const startEpoch = mutationEpoch.current
     try {
-      const snap = await apiFetch<LoomySnapshot>(`/snapshot${query}`, {
+      const fast = await apiFetch<LoomySnapshot>('/snapshot?fast=1')
+      if (!mounted.current) return
+      if (startEpoch === mutationEpoch.current) {
+        syncSnapshot(fast, { broadcast: false })
+      }
+    } catch (e: any) {
+      if (mounted.current && !painted.current) {
+        setLoadErr(e?.message || String(e))
+      }
+      return
+    }
+
+    if (!withDetail) return
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
+    detailAbortRef.current?.abort()
+    detailAbortRef.current = ctrl
+    try {
+      const data = await apiFetch<LoomySnapshot>('/snapshot?detail=1', {
         ...(ctrl ? { signal: ctrl.signal } : {}),
       })
-      if (!mounted.current || seq !== reqSeq.current) return
-      setSnapshot(snap)
-      setLoadErr(undefined)
+      if (!mounted.current || startEpoch !== mutationEpoch.current) return
+      syncSnapshot(data, { broadcast: true })
     } catch (e: any) {
       if (e?.name === 'AbortError') return
-      if (!mounted.current || seq !== reqSeq.current) return
-      if (!fast) setLoadErr(e?.message || String(e))
     }
-  }, [])
+  }, [syncSnapshot])
 
   useEffect(() => {
-    // 先秒开渲染，再后台补全详情（stale-while-revalidate）
-    void refresh({ fast: true })
-    void refresh({ detail: true })
-  }, [refresh])
+    void loadSnapshot(true)
+  }, [loadSnapshot])
 
   useEffect(() => {
     const sec = snapshot?.capabilities.pollIntervalSec ?? 300
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return
-      void refresh({ fast: true })
+      void loadSnapshot(false)
     }, Math.max(30, sec) * 1000)
 
     const onVisibility = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
-        void refresh({ fast: true })
-        void refresh({ detail: true })
+        void loadSnapshot(true)
       }
     }
     const onExternalSync = (ev: Event) => {
       const detail = (ev as CustomEvent<LoomySnapshot>).detail
       if (detail && mounted.current) {
-        setSnapshot(detail)
-        setLoadErr(undefined)
+        syncSnapshot(detail, { broadcast: false })
       }
     }
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
@@ -150,7 +226,7 @@ export function LoomyCard(props: {
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
       if (typeof window !== 'undefined') window.removeEventListener(LOOMY_SYNC_EVENT, onExternalSync)
     }
-  }, [snapshot?.capabilities.pollIntervalSec, refresh])
+  }, [snapshot?.capabilities.pollIntervalSec, loadSnapshot, syncSnapshot])
 
   const toggleEnabled = async (enabled: boolean) => {
     setToggling(true)
@@ -159,7 +235,7 @@ export function LoomyCard(props: {
         method: 'POST',
         body: JSON.stringify({ enabled }),
       })
-      if (mounted.current) applySnapshot(snap)
+      if (mounted.current) applyMutationSnapshot(snap)
     } catch (e: any) {
       if (mounted.current) setLoadErr(e?.message || String(e))
     } finally {
@@ -226,16 +302,16 @@ export function LoomyCard(props: {
       {snapshot ? (
         <>
           <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'accounts'}>
-            <AccountPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={applySnapshot} />
+            <AccountPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={applyMutationSnapshot} />
           </div>
           <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'models'}>
-            <ModelsPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={applySnapshot} />
+            <ModelsPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={applyMutationSnapshot} />
           </div>
           <div className="dsm-loomy-panel" role="tabpanel" hidden={panel !== 'capabilities'}>
             <CapabilitiesPanel
               snapshot={snapshot}
               apiFetch={apiFetch}
-              onUpdate={applySnapshot}
+              onUpdate={applyMutationSnapshot}
               onSidebarPanelChanged={props.onSidebarPanelChanged}
             />
           </div>
@@ -243,9 +319,7 @@ export function LoomyCard(props: {
             <DiagPanel snapshot={snapshot} />
           </div>
         </>
-      ) : (
-        <p className="dsm-loomy-sub">正在加载 Loomy 状态…</p>
-      )}
+      ) : null}
     </div>
   )
 

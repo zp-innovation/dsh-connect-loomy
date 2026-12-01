@@ -84,8 +84,6 @@ export function apply(ctx: Context, config: any): void {
       log('catalog refresh failed', error?.message ?? error)
     }
   }
-  void refresh()
-
   const catalogTimer = setInterval(() => { void refresh() }, 10 * 60_000)
   catalogTimer.unref?.()
 
@@ -114,14 +112,19 @@ export function apply(ctx: Context, config: any): void {
       log('snapshot warm failed', error?.message ?? error)
     })
   }
-  // 首屏秒开：apply 后立刻预热完整快照缓存（不阻塞插件加载）
-  warmSnapshot()
+  // 等 settings 完成水合后再预热完整快照与目录，避免 t=0ms 时读到空账号列表
+  const initTimer = setTimeout(() => {
+    if (!disposed) {
+      void refresh()
+      warmSnapshot()
+    }
+  }, 200)
+  initTimer.unref?.()
   const warmupTimer = setTimeout(() => {
     if (!disposed) {
       void maintainPoolBackground(ctx)
-      warmSnapshot()
     }
-  }, 1500)
+  }, 1800)
   warmupTimer.unref?.()
 
   ctx.on('loomy/config-updated', () => {
@@ -143,6 +146,7 @@ export function apply(ctx: Context, config: any): void {
 
   ctx.effect(() => () => {
     disposed = true
+    clearTimeout(initTimer)
     clearTimeout(warmupTimer)
     clearInterval(catalogTimer)
     if (maintainTimer) clearInterval(maintainTimer)

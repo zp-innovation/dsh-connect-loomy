@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { LOOMY_SYNC_EVENT, apiFetch, broadcastSnapshot, resolveRequestUrl } from './LoomyCard.tsx'
+import { LOOMY_SYNC_EVENT, apiFetch, broadcastSnapshot, readCachedSnapshot, resolveRequestUrl, writeCachedSnapshot } from './LoomyCard.tsx'
 import { LOOMY_CARD_CSS } from './styles.ts'
 import type { LoomySnapshot } from '../types.ts'
 
@@ -61,7 +61,7 @@ export function ComposerCreditsGate(props: {
 
 function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?: () => boolean }) {
   const { position, onOpenSettings } = props
-  const [snap, setSnap] = useState<LoomySnapshot | undefined>()
+  const [snap, setSnap] = useState<LoomySnapshot | undefined>(() => readCachedSnapshot())
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const rootRef = useRef<HTMLSpanElement | null>(null)
@@ -93,6 +93,7 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
       if (!res.ok) return
       const data = (await res.json()) as LoomySnapshot
       if (seq !== reqSeq.current) return
+      writeCachedSnapshot(data)
       setSnap(data)
     } catch {}
   }, [])

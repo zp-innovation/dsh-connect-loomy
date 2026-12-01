@@ -1,6 +1,6 @@
 import React from 'react'
 import type { Context } from '@deepseek-ai/cordis'
-import { LoomyCard, apiFetch } from './LoomyCard.tsx'
+import { LoomyCard, apiFetch, writeCachedSnapshot } from './LoomyCard.tsx'
 import { ComposerCreditsGate } from './ComposerCredits.tsx'
 import { PluginIcon } from './PluginIcon.tsx'
 import { openLoomySettingsSection } from './settings-jump.ts'
@@ -229,11 +229,16 @@ export function apply(ctx: Context): void {
 
     void (async () => {
       try {
-        const snap = await apiFetch<LoomySnapshot>('/snapshot')
+        const snap = await apiFetch<LoomySnapshot>('/snapshot?fast=1')
+        writeCachedSnapshot(snap)
         iconMono = snap.capabilities?.iconStyle === 'mono'
         if (snap.capabilities?.sidebarPanelEnabled) {
           sidebarEnabled = true
           syncSidebarRow()
+        }
+        if (!snap.credits) {
+          const detailSnap = await apiFetch<LoomySnapshot>('/snapshot?detail=1')
+          writeCachedSnapshot(detailSnap)
         }
       } catch {}
     })()

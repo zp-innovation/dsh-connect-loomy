@@ -597,4 +597,26 @@ test('enterprise stability: retryPolicy, sessionId ChatId tracing, CRLF SSE flus
   assert.equal(snapPool.credits?.expiringSoon, 500)
   assert.ok(typeof snapPool.credits?.nearestExpiryMs === 'number')
 
+  // 7. ?fast=1 returns stale-while-revalidate snapshot with 0 network calls
+  let fetchCalled = 0
+  globalThis.fetch = async () => {
+    fetchCalled += 1
+    throw new Error('fast snapshot must not call fetch')
+  }
+  let fastBody = ''
+  let fastStatus = 0
+  await snapRoute.handler(
+    Object.assign(Readable.from([]), {
+      method: 'GET',
+      url: '/plugins/dsh-connect-loomy/snapshot?fast=1',
+    }),
+    Object.assign(new Writable({ write(c, _e, cb) { fastBody += c.toString(); cb() } }), {
+      writeHead: (s) => { fastStatus = s },
+    }),
+  )
+  assert.equal(fastStatus, 200)
+  assert.equal(fetchCalled, 0)
+  const fastSnap = JSON.parse(fastBody)
+  assert.equal(fastSnap.credits?.total, 1500)
+
 })
