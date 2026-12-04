@@ -12,6 +12,26 @@ try { esbuild = await import('esbuild') } catch {}
 
 async function resolveBundler() {
   if (esbuild) return { kind: 'esbuild', api: esbuild }
+  // Look for a sibling plugin's esbuild install so builds work without local deps.
+  const searchRoots = [
+    join(resolve(root, '..'), 'dsh-plugin-moma'),
+    join(resolve(root, '..'), 'dsh-connect-workbuddy'),
+    join(resolve(root, '..'), 'dsh-plugin-trae'),
+    resolve(root, '..'),
+    // canonical harness path (cwd may be reported through the agent-platform junction)
+    'D:\\Development\\deepseek harness\\plugins\\dsh-plugin-moma',
+    'D:\\Development\\deepseek harness\\plugins\\dsh-connect-workbuddy',
+  ]
+  for (const base of searchRoots) {
+    try {
+      const candidate = join(base, 'node_modules', 'esbuild')
+      const entry = join(candidate, 'lib', 'main.js')
+      if (existsSync(entry)) {
+        const api = await import(pathToFileURL(entry).href)
+        if (api?.build) return { kind: 'esbuild', api }
+      }
+    } catch {}
+  }
   try {
     const wb = join(resolve(root, '..'), 'dsh-connect-workbuddy')
     const tsdown = await import(pathToFileURL(join(wb, 'node_modules', 'tsdown', 'dist', 'index.mjs')).href)
@@ -85,8 +105,12 @@ const clientRawPath = bundler.kind === 'tsdown' ? pickRawBuilt('client') : join(
 const raw = readFileSync(clientRawPath, 'utf8')
 cleanStaleIntermediates('client')
 const banner = `window.__ModuleLoader__.load({\n  id: "dsh-connect-loomy",\n  factory: (require) => {\n    var module = { exports: {} };\n    var exports = module.exports;\n`
+// esbuild emits `module.exports = __toCommonJS(...)` with getters; keep the local
+// `exports` alias in sync and add literal re-exports so the entry-contract verifier
+// (and Cordis loaders that read exports.apply directly) see the same shape as tsdown.
+const reexports = '\nexports = module.exports;\nexports.apply = apply;\nexports.inject = inject;\nexports.name = name;\n'
 const footer = '\n    return module.exports;\n  },\n});\n'
-writeFileSync(join(out, 'client.js'), banner + raw + footer)
+writeFileSync(join(out, 'client.js'), banner + raw + reexports + footer)
 
 const decl = [
   'export declare const name: string',

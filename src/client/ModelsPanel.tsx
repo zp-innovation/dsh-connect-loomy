@@ -183,6 +183,43 @@ export function ModelsPanel(props: {
         </div>
 
         <div className="dsm-loomy-models-head-actions">
+          {dirty ? (
+            <button
+              type="button"
+              className="dsm-loomy-btn dsm-loomy-btn-outline dsm-loomy-btn-sm"
+              disabled={!!busy}
+              onClick={() => {
+                setOrderedIds(serverOrderIds)
+                setVisibleIds(snapshot.visibleModelIds)
+                setImageIds(defaultImgIds)
+                setDefaultEfforts(snapshot.capabilities.defaultEfforts)
+                setContextOverrides(snapshot.capabilities.contextOverrides)
+              }}
+            >
+              放弃修改
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="dsm-loomy-btn dsm-loomy-btn-primary dsm-loomy-btn-sm"
+            disabled={!!busy || !dirty}
+            onClick={() => runAction('save', async () => {
+              const snap = await apiFetch<LoomySnapshot>('/models/save', {
+                method: 'POST',
+                body: JSON.stringify({
+                  modelOrder: orderedIds,
+                  visibleModelIds: visibleIds,
+                  imageModelIds: imageIds,
+                  defaultEfforts,
+                  contextOverrides,
+                }),
+              })
+              onUpdate(snap)
+              return '模型配置已保存并同步至 DSH'
+            })}
+          >
+            {busy === 'save' ? '保存中…' : '保存模型配置'}
+          </button>
           <button
             type="button"
             className="dsm-loomy-btn dsm-loomy-btn-outline dsm-loomy-btn-sm"
@@ -415,45 +452,6 @@ export function ModelsPanel(props: {
         })}
       </div>
 
-      {dirty ? (
-        <div className="dsm-loomy-save-bar">
-          <button
-            type="button"
-            className="dsm-loomy-btn dsm-loomy-btn-outline"
-            disabled={!!busy}
-            onClick={() => {
-              setOrderedIds(serverOrderIds)
-              setVisibleIds(snapshot.visibleModelIds)
-              setImageIds(defaultImgIds)
-              setDefaultEfforts(snapshot.capabilities.defaultEfforts)
-              setContextOverrides(snapshot.capabilities.contextOverrides)
-            }}
-          >
-            放弃修改
-          </button>
-          <button
-            type="button"
-            className="dsm-loomy-btn dsm-loomy-btn-primary"
-            disabled={!!busy}
-            onClick={() => runAction('save', async () => {
-              const snap = await apiFetch<LoomySnapshot>('/models/save', {
-                method: 'POST',
-                body: JSON.stringify({
-                  modelOrder: orderedIds,
-                  visibleModelIds: visibleIds,
-                  imageModelIds: imageIds,
-                  defaultEfforts,
-                  contextOverrides,
-                }),
-              })
-              onUpdate(snap)
-              return '模型配置已保存并同步至 DSH'
-            })}
-          >
-            保存模型配置
-          </button>
-        </div>
-      ) : null}
     </section>
   )
 }
