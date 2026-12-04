@@ -303,7 +303,7 @@ export function LoomyCard(props: {
             ['models', `模型 (${snapshot?.models.length ?? 0})`],
             ['capabilities', '界面与能力'],
             ['diag', '诊断'],
-            ['tasks', '签到任务'],
+            ['tasks', '任务中心'],
           ] as const
         ).map(([id, label]) => (
           <button

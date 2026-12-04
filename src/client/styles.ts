@@ -207,4 +207,52 @@ export const LOOMY_CARD_CSS = `
 .dsm-loomy-toast-close{flex:none;width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border:none;border-radius:5px;background:transparent;color:inherit;opacity:.7;cursor:pointer;font-size:14px;line-height:1;padding:0}
 .dsm-loomy-toast-close:hover{opacity:1;background:rgba(127,127,127,.16)}
 @keyframes dsm-loomy-toast-in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
+
+/* ── 任务中心（参照 AutoClaw 信息架构） ─────────────────────────── */
+.dsm-loomy-tasks{display:flex;flex-direction:column;gap:16px}
+.dsm-loomy-tasks-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.dsm-loomy-tasks-head-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
+.dsm-loomy-tasks-title{margin:0;font-size:14px;font-weight:700;line-height:20px;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dsm-loomy-tasks-sub{margin:0;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#8f95a3)}
+.dsm-loomy-tasks-head-actions{display:flex;align-items:center;gap:8px;flex:none}
+.dsm-loomy-tasks-block{display:flex;flex-direction:column;gap:10px}
+.dsm-loomy-tasks-block+.dsm-loomy-tasks-block{border-top:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.18));padding-top:14px}
+.dsm-loomy-tasks-block-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.dsm-loomy-tasks-block-title{margin:0;font-size:12px;font-weight:700;line-height:18px;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dsm-loomy-tasks-block-hint{font-size:10px;line-height:16px;color:var(--dsw-alias-label-tertiary,#8f95a3)}
+.dsm-loomy-checkin-summary{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 11px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.2));background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.06))}
+.dsm-loomy-checkin-summary-text{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0);font-variant-numeric:tabular-nums}
+.dsm-loomy-checkin-list,.dsm-loomy-task-list{display:flex;flex-direction:column;gap:6px}
+.dsm-loomy-checkin-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.14));background:var(--dsw-alias-bg-layer-1,transparent)}
+.dsm-loomy-checkin-row.is-current{border-color:rgba(86,134,254,.55);background:rgba(86,134,254,.07)}
+.dsm-loomy-checkin-row-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.dsm-loomy-checkin-row-name{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;line-height:18px;font-weight:600;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dsm-loomy-checkin-current{padding:0 6px;border-radius:999px;background:rgba(86,134,254,.18);color:var(--dsw-alias-brand-primary,#7aa0ff);font-size:9px;line-height:15px;font-weight:600}
+.dsm-loomy-checkin-row-meta{font-size:10px;line-height:15px;color:var(--dsw-alias-label-tertiary,#8f95a3);font-variant-numeric:tabular-nums}
+.dsm-loomy-checkin-badge{flex:none;padding:0 7px;border-radius:999px;font-size:10px;line-height:16px;font-weight:600;white-space:nowrap}
+.dsm-loomy-checkin-badge.is-done{background:rgba(34,160,107,.16);color:var(--dsw-alias-state-success-primary,#22a06b)}
+.dsm-loomy-checkin-badge.is-pending{background:rgba(245,158,11,.16);color:var(--dsw-alias-state-warn-primary,#f59e0b)}
+.dsm-loomy-checkin-row-result{font-size:10px;line-height:16px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsm-loomy-checkin-row-result.is-ok{color:var(--dsw-alias-state-success-primary,#22a06b)}
+.dsm-loomy-checkin-row-result.is-fail{color:var(--dsw-alias-state-error-primary,#ef4444)}
+.dsm-loomy-checkin-row-actions{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
+.dsm-loomy-task-progress-wrap{display:flex;flex-direction:column;gap:5px}
+.dsm-loomy-task-progress-label{font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,#c6c9d0);font-variant-numeric:tabular-nums}
+.dsm-loomy-task-progress{height:5px;border-radius:999px;background:var(--dsw-alias-bg-layer-3,rgba(127,127,127,.2));overflow:hidden}
+.dsm-loomy-task-progress-fill{display:block;height:100%;border-radius:999px;background:var(--dsw-alias-brand-primary,#5686fe);transition:width .2s ease}
+.dsm-loomy-task-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.14));background:var(--dsw-alias-bg-layer-1,transparent)}
+.dsm-loomy-task-icon{flex:none;width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;background:rgba(86,134,254,.12);color:var(--dsw-alias-brand-primary,#7aa0ff);font-size:12px}
+.dsm-loomy-task-copy{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.dsm-loomy-task-name{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;line-height:18px;font-weight:600;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dsm-loomy-task-reward{font-size:10px;line-height:16px;color:var(--dsw-alias-state-success-primary,#22a06b);font-weight:700}
+.dsm-loomy-task-badge{flex:none;padding:0 6px;border-radius:999px;font-size:9px;line-height:15px;font-weight:600}
+.dsm-loomy-task-badge.is-live{background:rgba(86,134,254,.16);color:var(--dsw-alias-brand-primary,#7aa0ff)}
+.dsm-loomy-task-badge.is-done{background:rgba(34,160,107,.16);color:var(--dsw-alias-state-success-primary,#22a06b)}
+.dsm-loomy-task-desc{font-size:10px;line-height:15px;color:var(--dsw-alias-label-tertiary,#8f95a3)}
+.dsm-loomy-task-side{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
+.dsm-loomy-tasks-inline-action{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dsm-loomy-tasks-auto{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.14));background:var(--dsw-alias-bg-layer-1,transparent)}
+.dsm-loomy-tasks-empty{font-size:11px;line-height:17px;color:var(--dsw-alias-label-tertiary,#8f95a3);margin:0}
+.dsm-loomy-tasks-foot{font-size:10px;line-height:16px;color:var(--dsw-alias-label-tertiary,#8f95a3);margin:0;font-variant-numeric:tabular-nums}
+
 `;

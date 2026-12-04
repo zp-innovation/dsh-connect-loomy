@@ -364,16 +364,19 @@ export function registerRoutes(ctx: Context): void {
           let claimed = 0
           let done = 0
           let failed = 0
+          const results: Array<{ accountId: string; outcome: string; message?: string }> = []
           for (const acc of activeList) {
             try {
               const out = await checkinAccount(ctx, acc.id, {
                 inviteCode: body.inviteCode,
                 claimTasks: body.tasks === true,
               })
+              results.push({ accountId: acc.id, outcome: out.outcome, message: out.message })
               if (out.outcome === 'claimed') claimed += 1
               else if (out.outcome === 'done') done += 1
               else failed += 1
-            } catch {
+            } catch (e: any) {
+              results.push({ accountId: acc.id, outcome: 'failed', message: e?.message || String(e) })
               failed += 1
             }
           }
@@ -388,6 +391,7 @@ export function registerRoutes(ctx: Context): void {
             outcome: claimed > 0 ? 'claimed' : done > 0 ? 'done' : 'failed',
             message,
             summary: { claimed, done, failed },
+            results,
             snapshot,
           })
           return
