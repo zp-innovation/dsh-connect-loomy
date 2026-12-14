@@ -645,6 +645,9 @@ export class LoomyAdapter extends LlmAdapter {
 
   async listModels(_provider: string): Promise<readonly LlmModelInfo[]> {
     const cfg = await readConfig(this.ctx)
+    // 供应商停用后必须从模型目录彻底消失：DSH 模型选择器读的是 adapter.listModels()，
+    // 不是 registerModelDiscovery()。只靠 discovery 返回 [] 不够，停用号会残留在选择框里。
+    if (cfg.enabled === false) return []
     const caps = capabilitiesOf(cfg)
     const account = pickBestAccountSession(cfg)
     const map = await discoveryModels(account?.session)
@@ -659,6 +662,9 @@ export class LoomyAdapter extends LlmAdapter {
 
   async resolveModel(_provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
     const cfg = await readConfig(this.ctx)
+    if (cfg.enabled === false) {
+      throw new LlmError('Loomy 供应商已停用，请在设置中重新启用', 'INVALID_CONFIG')
+    }
     const account = pickBestAccountSession(cfg)
     const map = await discoveryModels(account?.session)
     const found = map[model] ?? Object.values(map).find((m: any) => m.id === model)

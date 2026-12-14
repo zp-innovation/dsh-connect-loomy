@@ -55,11 +55,13 @@ function disposeHandle(handle: unknown): void {
 }
 
 function refreshDiscovery(ctx: Context): void {
+  // DSH 模型目录监听 llm/models-updated，参数是 { provider } 对象（见 dsh-connect-codearts）。
+  // 旧代码传字符串且调用不存在的 refreshModelDiscovery，导致停用后选择框不刷新。
   try {
-    ;(ctx as any).emit?.('llm/models-updated', LOOMY_PROVIDER)
+    ;(ctx as any).emit?.('llm/models-updated', { provider: LOOMY_PROVIDER })
   } catch {}
   try {
-    ;(ctx as any).llm?.refreshModelDiscovery?.(settingsNamespaceOf(ctx))
+    ;(ctx as any).emit?.('llm/adapters-updated')
   } catch {}
 }
 

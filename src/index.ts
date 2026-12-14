@@ -67,7 +67,7 @@ export function apply(ctx: Context, config: any): void {
 
   const emitModelsUpdated = () => {
     try {
-      ;(ctx as any).emit?.('llm/models-updated', LOOMY_PROVIDER)
+      ;(ctx as any).emit?.('llm/models-updated', { provider: LOOMY_PROVIDER })
     } catch {}
   }
 

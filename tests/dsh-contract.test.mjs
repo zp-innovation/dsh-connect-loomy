@@ -339,7 +339,11 @@ test('aligns reasoning efforts, honors saved defaultEfforts, and maps off <-> no
   const snap = JSON.parse(saveBody)
   assert.equal(snap.capabilities.defaultEfforts['deepseek-v4-flash-1017'], 'off')
   assert.equal(snap.capabilities.defaultEfforts['GLM-5.3-Flash'], 'high')
-  assert.ok(emitted.some((e) => e.event === 'llm/models-updated' && e.args[0] === 'loomy'))
+  assert.ok(emitted.some((e) => {
+    if (e.event !== 'llm/models-updated') return false
+    const a = e.args[0]
+    return a === 'loomy' || a?.provider === 'loomy'
+  }))
 
   // Verify LoomyAdapter.stream maps DSH 'off' -> upstream 'none' and honors defaultEffort 'high'
   const capturedBodies = []
@@ -419,6 +423,7 @@ test('enterprise stability: retryPolicy, sessionId ChatId tracing, CRLF SSE flus
     activeAccountId: 'accA',
   }
 
+  const emitted2 = []
   const fakeCtx = {
     fiber: { entry: { options: { id: 'dsh-connect-loomy', config: stored } } },
     config: stored,
@@ -431,6 +436,7 @@ test('enterprise stability: retryPolicy, sessionId ChatId tracing, CRLF SSE flus
       registerConfigurableProviders: () => ({ dispose() {} }),
       registerModelDiscovery: () => ({ dispose() {} }),
     },
+    emit: (event, ...args) => { emitted2.push({ event, args }) },
     inject: (deps, cb) => {
       if (deps.includes('webServer')) {
         cb({ webServer: { register: (entry) => { registeredRoutes.push(entry); return () => {} } } })
@@ -647,5 +653,35 @@ test('enterprise stability: retryPolicy, sessionId ChatId tracing, CRLF SSE flus
   const cJson = JSON.parse(cBody)
   assert.equal(cJson.ok, true)
   assert.equal(cJson.summary?.claimed, 2)
+
+  // 9. 停用 provider 后 adapter.listModels() 必须返回 []（DSH 模型选择器读的是
+  //    adapter.listModels()，不是 registerModelDiscovery；只靠 discovery 返回 [] 不够）
+  const loomyAdapter = adapters.find((a) => a.providers?.includes('loomy'))?.adapter
+  assert.ok(loomyAdapter, 'Loomy adapter should be registered')
+  stored.enabled = false
+  const disabledModels = await loomyAdapter.listModels('loomy')
+  assert.deepEqual(disabledModels, [], 'disabled provider must expose zero models to the selector')
+  await assert.rejects(
+    () => loomyAdapter.resolveModel('loomy', 'spark-x'),
+    (err) => err?.code === 'INVALID_CONFIG',
+  )
+
+  // 10. toggle 关闭后必须发 { provider } 形态的 models-updated（前端据此刷新选择框）
+  const toggleRoute = registeredRoutes.find((r) => r.path === '/plugins/dsh-connect-loomy/toggle')
+  assert.ok(toggleRoute)
+  emitted2.length = 0
+  let tBody = ''
+  let tStatus = 0
+  await toggleRoute.handler(
+    Object.assign(Readable.from([JSON.stringify({ enabled: false })]), {
+      method: 'POST', url: '/plugins/dsh-connect-loomy/toggle',
+    }),
+    Object.assign(new Writable({ write(c, _e, cb) { tBody += c.toString(); cb() } }), {
+      writeHead: (s) => { tStatus = s },
+    }),
+  )
+  assert.equal(tStatus, 200)
+  assert.ok(emitted2.some((e) => e.event === 'llm/models-updated' && e.args?.[0]?.provider === 'loomy'),
+    'toggle must emit llm/models-updated with { provider } object')
 
 })
